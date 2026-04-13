@@ -1,0 +1,222 @@
+"""Query understanding — extract structured intent from natural language Phish queries.
+
+Two-tier approach:
+  Tier 1: Rule-based fast path (regex patterns, <10ms)
+  Tier 2: LLM fallback for ambiguous queries (future, Sprint 3+)
+"""
+
+import re
+from dataclasses import dataclass, field
+
+
+@dataclass
+class ParsedQuery:
+    """Structured representation of a parsed search query."""
+
+    original: str
+    cleaned: str  # query with extracted entities removed/resolved
+    songs: list[str] = field(default_factory=list)
+    years: list[int] = field(default_factory=list)
+    year_range: tuple[int, int] | None = None
+    eras: list[str] = field(default_factory=list)
+    venues: list[str] = field(default_factory=list)
+    jam_descriptors: list[str] = field(default_factory=list)
+    structural: list[str] = field(default_factory=list)
+    superlatives: list[str] = field(default_factory=list)
+    is_segue_query: bool = False
+    segue_songs: list[str] = field(default_factory=list)  # ["DWD", "Gin"] for "DWD > Gin"
+    is_vibe_query: bool = False  # True when query is about a jam style, not a specific song
+
+    def to_search_query(self) -> str:
+        """Rewrite the query to be better for embedding search.
+
+        For vibe queries (cowfunk, dark ambient, etc.), rewrite to search
+        for the style in jam chart descriptions rather than matching song names.
+        """
+        if not self.jam_descriptors:
+            return self.original
+
+        # Map community terms to jam chart description language
+        vibe_expansions: dict[str, str] = {
+            "cowfunk": "funky groove rhythmic bass-driven funk jam",
+            "dark": "dark menacing minor key tension heavy",
+            "ambient": "ambient spacey atmospheric floating textural",
+            "bliss": "blissful euphoric soaring uplifting peak beautiful",
+            "blissful": "blissful euphoric soaring uplifting peak",
+            "hose": "relentless groove locked-in driving wall of sound",
+            "spacey": "spacey ambient floating ethereal atmospheric",
+            "funky": "funky groove rhythmic dance bass-driven",
+            "raging": "raging intense aggressive powerful explosive",
+            "rage": "raging intense aggressive powerful explosive",
+            "peak": "peak climax explosive soaring triumphant",
+            "mellow": "mellow gentle quiet soft introspective patient",
+            "evil": "dark evil menacing dissonant heavy sinister",
+            "heavy": "heavy powerful crushing thunderous intense",
+            "crunchy": "crunchy distorted grinding heavy aggressive",
+            "melodic": "melodic beautiful lyrical singing tonal",
+            "ethereal": "ethereal floating atmospheric dreamlike ambient",
+            "psychedelic": "psychedelic trippy swirling exploratory mind-bending",
+            "groovy": "groovy funky rhythmic dance groove",
+            "machine gun": "machine gun rapid staccato aggressive Trey shredding",
+        }
+
+        # Build an expanded query focused on jam descriptions
+        expanded_parts = []
+        for desc in self.jam_descriptors:
+            expansion = vibe_expansions.get(desc.lower(), desc)
+            expanded_parts.append(expansion)
+
+        # Keep any song names from the original query
+        base = " ".join(expanded_parts)
+        return f"notable jam {base} extended improvisation jam chart"
+
+    def to_filters(self) -> dict:
+        """Convert parsed query to search filter dict."""
+        filters: dict = {}
+        if self.year_range:
+            filters["year_range"] = list(self.year_range)
+        elif len(self.years) == 2:
+            # Two years detected → treat as range (e.g., "2014 - 2016")
+            filters["year_range"] = [min(self.years), max(self.years)]
+        elif len(self.years) == 1:
+            filters["year"] = self.years[0]
+        if self.eras:
+            filters["era"] = self.eras[0]
+        if self.songs:
+            filters["song"] = self.songs[0]
+        if any(d in ("jamchart", "jam chart", "jam-chart") for d in self.structural):
+            filters["jamchart_only"] = True
+        # Jam descriptors suggest we want notable performances
+        if self.jam_descriptors and "best" in self.superlatives:
+            filters["jamchart_only"] = True
+        return filters
+
+
+# Date patterns
+DATE_EXACT_SLASH = re.compile(r"\b(\d{1,2})/(\d{1,2})/(\d{2,4})\b")
+DATE_EXACT_DASH = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+YEAR_PATTERN = re.compile(r"\b(19[8-9]\d|20[0-2]\d)\b")
+
+# Era patterns
+ERA_PATTERN = re.compile(r"\b([1-4]\.0)\b")
+ERA_NAMES = {
+    "1.0": "1.0",
+    "2.0": "2.0",
+    "3.0": "3.0",
+    "4.0": "4.0",
+}
+
+# Seasonal/tour patterns
+SEASON_YEAR = re.compile(
+    r"\b(fall|summer|spring|winter|nye|new years?|halloween)\s*'?(\d{2,4})\b", re.IGNORECASE
+)
+
+# Jam descriptors
+JAM_DESCRIPTORS = re.compile(
+    r"\b(ambient|bliss|blissful|dark|funky|cowfunk|hose|machine.gun|"
+    r"type.?[i1]|type.?(?:ii|2)|raging?|peak|mellow|spacey|"
+    r"evil|heavy|crunchy|melodic|ethereal|psychedelic|groov[ey])\b",
+    re.IGNORECASE,
+)
+
+# Structural terms
+STRUCTURAL = re.compile(
+    r"\b(segue|unfinished|encore|debut|openers?|closers?|bustout|"
+    r"first.set|second.set|jamchart|jam.chart)\b",
+    re.IGNORECASE,
+)
+
+# Superlatives
+SUPERLATIVES = re.compile(
+    r"\b(best|top|greatest|worst|longest|shortest|highest.rated|favorite)\b",
+    re.IGNORECASE,
+)
+
+# Segue query pattern: "Song1 > Song2" or "Song1 -> Song2"
+SEGUE_PATTERN = re.compile(r"(.+?)\s*(->|>)\s*(.+)")
+
+
+def _normalize_year(y: str) -> int:
+    """Convert 2-digit year to 4-digit."""
+    year = int(y)
+    if year < 100:
+        year = year + 1900 if year >= 80 else year + 2000
+    return year
+
+
+def _parse_season_to_year_range(season: str, year: int) -> tuple[int, int] | None:
+    """Convert seasonal reference to approximate year range."""
+    # We just extract the year; seasonal filtering is a future enhancement
+    return None
+
+
+def parse_query(query: str) -> ParsedQuery:
+    """Parse a natural language Phish query into structured components."""
+    parsed = ParsedQuery(original=query, cleaned=query)
+
+    # Check for segue query first
+    segue_match = SEGUE_PATTERN.match(query)
+    if segue_match:
+        parsed.is_segue_query = True
+        parsed.segue_songs = [segue_match.group(1).strip(), segue_match.group(3).strip()]
+
+    # Extract exact dates (MM/DD/YY or YYYY-MM-DD)
+    for match in DATE_EXACT_SLASH.finditer(query):
+        month, day, year = match.groups()
+        y = _normalize_year(year)
+        parsed.years.append(y)
+        # Replace with ISO date in cleaned query
+        parsed.cleaned = parsed.cleaned.replace(
+            match.group(), f"{y}-{int(month):02d}-{int(day):02d}"
+        )
+
+    # Extract explicit year ranges ("2014 - 2016", "2014-2016", "2014 to 2016")
+    year_range_pattern = re.compile(r"\b(19[8-9]\d|20[0-2]\d)\s*[-–to]+\s*(19[8-9]\d|20[0-2]\d)\b")
+    range_match = year_range_pattern.search(parsed.cleaned)
+    if range_match:
+        y1, y2 = int(range_match.group(1)), int(range_match.group(2))
+        parsed.year_range = (min(y1, y2), max(y1, y2))
+
+    # Extract individual years (if no range was found)
+    for match in YEAR_PATTERN.finditer(parsed.cleaned):
+        y = int(match.group())
+        if y not in parsed.years:
+            parsed.years.append(y)
+
+    # Extract seasonal references (fall 97, summer '99, etc.)
+    for match in SEASON_YEAR.finditer(query):
+        season, year_str = match.groups()
+        y = _normalize_year(year_str)
+        if y not in parsed.years:
+            parsed.years.append(y)
+
+    # Extract eras
+    for match in ERA_PATTERN.finditer(query):
+        era = match.group()
+        if era in ERA_NAMES:
+            parsed.eras.append(ERA_NAMES[era])
+
+    # Extract jam descriptors
+    for match in JAM_DESCRIPTORS.finditer(query):
+        parsed.jam_descriptors.append(match.group().lower())
+
+    # Detect "cow funk" as two words (in addition to "cowfunk" as one word)
+    if (
+        re.search(r"\bcow\s*funk\b", query, re.IGNORECASE)
+        and "cowfunk" not in parsed.jam_descriptors
+    ):
+        parsed.jam_descriptors.append("cowfunk")
+
+    # Mark as vibe query if descriptors found but no specific song
+    if parsed.jam_descriptors and not parsed.songs:
+        parsed.is_vibe_query = True
+
+    # Extract structural terms
+    for match in STRUCTURAL.finditer(query):
+        parsed.structural.append(match.group().lower())
+
+    # Extract superlatives
+    for match in SUPERLATIVES.finditer(query):
+        parsed.superlatives.append(match.group().lower())
+
+    return parsed

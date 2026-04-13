@@ -1,0 +1,132 @@
+"""Unified search + AI answer endpoint.
+
+Single call returns both search results AND AI-generated answer.
+Citations in the answer are guaranteed to reference the returned results.
+If the LLM is unavailable, results still return with answer=null.
+"""
+
+import logging
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
+from sqlalchemy import text as sql_text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from phishjams.ai.answer import generate_answer
+from phishjams.ai.query_understanding import parse_query
+from phishjams.db.session import get_db
+from phishjams.search.hybrid import hybrid_search, resolve_aliases
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+
+class AskRequest(BaseModel):
+    """Unified search + ask request."""
+
+    question: str
+    filters: dict = Field(default_factory=dict)
+
+
+class SearchResultItem(BaseModel):
+    """Search result displayed as a card."""
+
+    id: str
+    doc_type: str
+    title: str
+    snippet: str
+    show_date: str | None = None
+    song_name: str | None = None
+    venue: str | None = None
+    year: int | None = None
+    era: str | None = None
+    is_jamchart: bool = False
+    duration: int | None = None
+    tags: list[str] | None = None
+    has_recording: bool = False
+    rating: float | None = None
+
+
+class Citation(BaseModel):
+    """Citation linking answer text to a search result."""
+
+    index: int
+    doc_type: str | None = None
+    show_date: str | None = None
+    song_name: str | None = None
+    venue: str | None = None
+    url: str | None = None
+
+
+class AskResponse(BaseModel):
+    """Unified response with results AND answer."""
+
+    question: str
+    resolved_query: str
+    results: list[SearchResultItem]
+    answer: str | None = None  # null if LLM unavailable — results still returned
+    citations: list[Citation] = Field(default_factory=list)
+    metadata: dict = Field(default_factory=dict)
+
+
+@router.post("/ask", response_model=AskResponse)
+async def ask(request: AskRequest, db: AsyncSession = Depends(get_db)) -> AskResponse:  # noqa: B008
+    """Unified search + AI answer. Always returns results. Answer may be null on LLM failure."""
+
+    # 1. Parse query and build filters
+    parsed = parse_query(request.question)
+    auto_filters = parsed.to_filters()
+    merged_filters = {**auto_filters, **request.filters}
+
+    # 2. Resolve aliases and build search query
+    resolved = await resolve_aliases(request.question, db)
+
+    # 3. For vibe queries, use expanded search terms instead of raw query
+    #    This prevents "cowfunk" from matching "Funky Bitch" by song name
+    search_query = parsed.to_search_query() if parsed.is_vibe_query else request.question
+    logger.info("Vibe query: %s, search_query: '%s'", parsed.is_vibe_query, search_query)
+
+    # 4. Search — this ALWAYS runs
+    results = await hybrid_search(
+        db=db,
+        query=search_query,
+        filters=merged_filters,
+        limit=10,
+    )
+
+    # 4. Fetch full document bodies for the LLM context
+    full_results = []
+    for r in results:
+        doc_result = await db.execute(
+            sql_text("SELECT body FROM retrieval_documents WHERE id::text = :doc_id"),
+            {"doc_id": r["id"]},
+        )
+        body = doc_result.scalar_one_or_none()
+        full_results.append({**r, "body": body or r["snippet"]})
+
+    # 5. Generate AI answer — if this fails, we still return results
+    answer_text = None
+    citations: list[dict] = []
+    metadata: dict = {}
+
+    try:
+        answer_data = await generate_answer(
+            question=request.question,
+            search_results=full_results,
+        )
+        answer_text = answer_data["answer"]
+        citations = answer_data["citations"]
+        metadata = answer_data["metadata"]
+    except Exception:
+        logger.exception("AI answer generation failed — returning results without answer")
+        metadata = {"error": "ai_unavailable"}
+
+    return AskResponse(
+        question=request.question,
+        resolved_query=resolved,
+        results=[SearchResultItem(**r) for r in results],
+        answer=answer_text,
+        citations=[Citation(**c) for c in citations],
+        metadata=metadata,
+    )
