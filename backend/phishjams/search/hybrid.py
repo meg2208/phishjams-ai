@@ -65,11 +65,56 @@ async def resolve_aliases(query: str, db: AsyncSession) -> str:
     return " ".join(resolved)
 
 
+async def resolve_nickname(query: str, db: AsyncSession) -> dict | None:
+    """Check if query matches a famous performance nickname.
+
+    Returns filter dict to target the specific show/performance, or None.
+    """
+    from phishjams.models.nickname_lookup import NicknameLookup
+
+    result = await db.execute(
+        select(NicknameLookup).where(NicknameLookup.nickname.ilike(query.strip()))
+    )
+    nick = result.scalar_one_or_none()
+    if not nick:
+        # Try partial match (e.g., "Tahoe Tweezer" in "compare Tahoe Tweezer")
+        for word_count in range(4, 0, -1):
+            words = query.split()
+            for start in range(len(words) - word_count + 1):
+                candidate = " ".join(words[start : start + word_count])
+                result = await db.execute(
+                    select(NicknameLookup).where(NicknameLookup.nickname.ilike(candidate))
+                )
+                nick = result.scalar_one_or_none()
+                if nick:
+                    break
+            if nick:
+                break
+
+    if not nick:
+        return None
+
+    # Get the show date for filtering
+    if nick.show_id:
+        from phishjams.models.shows import Show
+
+        show_result = await db.execute(select(Show.show_date).where(Show.id == nick.show_id))
+        show_date = show_result.scalar_one_or_none()
+        if show_date:
+            logger.info("Nickname '%s' resolved to show %s", query, show_date)
+            return {"show_date": show_date.isoformat()}
+
+    return None
+
+
 def _build_filter_sql(filters: dict) -> tuple[str, dict]:
     """Build SQL WHERE clause from filter parameters."""
     clauses = []
     params: dict = {}
 
+    if filters.get("show_date"):
+        clauses.append("rd.show_date::text = :show_date")
+        params["show_date"] = filters["show_date"]
     if filters.get("year"):
         clauses.append("rd.year = :year")
         params["year"] = filters["year"]
@@ -172,30 +217,32 @@ async def hybrid_search(
     # Step 5: RRF fusion
     fused_ids = _reciprocal_rank_fusion(dense_ids, sparse_ids)
 
-    # Step 6: Fetch full documents for top results
-    page_ids = fused_ids[offset : offset + limit]
-    if not page_ids:
+    # Step 6: Fetch top candidates for reranking (more than final limit)
+    rerank_count = min(30, len(fused_ids))
+    candidate_ids = fused_ids[:rerank_count]
+
+    # Step 6b: Fetch candidate docs
+    if not candidate_ids:
         return []
 
-    # Preserve RRF order
-    placeholders = ",".join(f":id_{i}" for i in range(len(page_ids)))
-    doc_sql = text(f"""
+    placeholders_c = ",".join(f":cid_{i}" for i in range(len(candidate_ids)))
+    candidate_sql = text(f"""
         SELECT rd.id::text, rd.doc_type, rd.title, rd.body, rd.show_date::text,
                rd.song_name, rd.venue_name, rd.year, rd.era, rd.is_jamchart,
-               rd.duration, rd.tags, rd.has_recording, rd.rating,
-               rd.set_number, rd.position_in_set
+               rd.duration, rd.tags, rd.has_recording, rd.rating
         FROM retrieval_documents rd
-        WHERE rd.id::text IN ({placeholders})
+        WHERE rd.id::text IN ({placeholders_c})
     """)
-    id_params = {f"id_{i}": doc_id for i, doc_id in enumerate(page_ids)}
-    doc_result = await db.execute(doc_sql, id_params)
-    docs_by_id = {}
-    for row in doc_result.all():
-        docs_by_id[row[0]] = {
+    cid_params = {f"cid_{i}": doc_id for i, doc_id in enumerate(candidate_ids)}
+    candidate_result = await db.execute(candidate_sql, cid_params)
+    candidates_by_id = {}
+    for row in candidate_result.all():
+        candidates_by_id[row[0]] = {
             "id": row[0],
             "doc_type": row[1],
             "title": row[2],
-            "snippet": row[3][:300],
+            "body": row[3],
+            "snippet": row[3][:300] if row[3] else "",
             "show_date": row[4],
             "song_name": row[5],
             "venue": row[6],
@@ -208,8 +255,19 @@ async def hybrid_search(
             "rating": row[13],
         }
 
-    # Return in RRF order
-    results = [docs_by_id[doc_id] for doc_id in page_ids if doc_id in docs_by_id]
+    # Preserve RRF order for candidates
+    candidates = [candidates_by_id[cid] for cid in candidate_ids if cid in candidates_by_id]
+
+    # Step 7: Cohere reranking (if available)
+    from phishjams.search.reranker import rerank_results
+
+    reranked = await rerank_results(query=resolved_query, results=candidates, top_n=limit)
+
+    # Apply offset/limit
+    results = reranked[offset : offset + limit]
+    # Strip body from results (keep snippet only)
+    for r in results:
+        r.pop("body", None)
 
     logger.info(
         "Search: '%s' -> %d dense, %d sparse, %d fused, returning %d",

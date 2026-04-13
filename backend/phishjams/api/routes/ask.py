@@ -79,11 +79,17 @@ async def ask(request: AskRequest, db: AsyncSession = Depends(get_db)) -> AskRes
     auto_filters = parsed.to_filters()
     merged_filters = {**auto_filters, **request.filters}
 
-    # 2. Resolve aliases and build search query
+    # 2. Check for nickname match (e.g., "Tahoe Tweezer" → 2013-07-31)
+    from phishjams.search.hybrid import resolve_nickname
+
+    nickname_filters = await resolve_nickname(request.question, db)
+    if nickname_filters:
+        merged_filters.update(nickname_filters)
+
+    # 3. Resolve aliases and build search query
     resolved = await resolve_aliases(request.question, db)
 
-    # 3. For vibe queries, use expanded search terms instead of raw query
-    #    This prevents "cowfunk" from matching "Funky Bitch" by song name
+    # 4. For vibe queries, use expanded search terms instead of raw query
     search_query = parsed.to_search_query() if parsed.is_vibe_query else request.question
     logger.info("Vibe query: %s, search_query: '%s'", parsed.is_vibe_query, search_query)
 

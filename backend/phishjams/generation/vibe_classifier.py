@@ -129,10 +129,10 @@ async def classify_all_jamchart_performances(db: AsyncSession) -> int:
     total = len(perfs)
     logger.info("Classifying %d jam chart performances with Haiku", total)
 
-    # Process in batches of 20 with 5 concurrent Haiku calls
-    semaphore = asyncio.Semaphore(5)
+    # Process in batches of 10 with 2 concurrent Haiku calls (avoids 429s)
+    semaphore = asyncio.Semaphore(2)
     count = 0
-    batch_size = 20
+    batch_size = 10
 
     async with httpx.AsyncClient(timeout=60.0) as client:
         for batch_start in range(0, total, batch_size):
@@ -180,6 +180,9 @@ async def classify_all_jamchart_performances(db: AsyncSession) -> int:
 
             await db.commit()
             logger.info("Classified %d/%d performances", batch_start + len(batch), total)
+
+            # Pace between batches to avoid rate limits
+            await asyncio.sleep(0.5)
 
     logger.info("Classification complete: %d performances classified", count)
     return count
