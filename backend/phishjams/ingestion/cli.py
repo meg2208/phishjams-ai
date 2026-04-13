@@ -75,6 +75,23 @@ def ingest(
 
 
 @app.command()
+def classify() -> None:
+    """Classify jam chart performances with vibe tags and Type I/II using Haiku."""
+    asyncio.run(_run_classification())
+
+
+async def _run_classification() -> None:
+    """Run vibe classification."""
+    from phishjams.db.session import async_session
+    from phishjams.generation.vibe_classifier import classify_all_jamchart_performances
+
+    typer.echo("=== Classifying jam chart performances ===")
+    async with async_session() as db:
+        count = await classify_all_jamchart_performances(db)
+        typer.echo(f"Classified {count} performances")
+
+
+@app.command()
 def generate(
     what: str = typer.Argument("all", help="What to generate: 'docs', 'embeddings', or 'all'"),
 ) -> None:
