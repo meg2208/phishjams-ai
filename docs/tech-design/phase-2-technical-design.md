@@ -913,6 +913,66 @@ CREATE INDEX idx_suite_instances_suite ON suite_instances (suite_id);
 
 All costs are manageable. The most expensive ongoing cost is Cohere reranking, which can be toggled off if needed.
 
+## Addendum: Review-Enriched Classification Strategy (2026-04-13)
+
+> This addendum supersedes section 2.1's original LLM classification approach.
+
+### Problem Discovered
+
+The original vibe classification only used jam chart descriptions as input. Testing revealed:
+1. Performance docs at 46 tokens are too thin for vibe-based embedding search
+2. We have **16,194 reviews** with rich vibe language that we're barely using
+3. Reviews mention "funk" 3,164 times, "hose" 2,993 times, "groove" 2,598 times
+4. Reviews bridge the gap between editorial jam chart language and fan search language
+
+### Revised Approach: Review-Enriched Pipeline
+
+**Step 1: Review-enriched vibe classification**
+- Input to Haiku: jam chart description + top 2 review excerpts mentioning the song
+- This gives the classifier both the editorial AND fan perspectives
+- Produces richer, more accurate vibe tags and descriptions
+
+**Step 2: Inject review excerpts into performance docs**
+- For each performance, extract sentences from reviews that mention the song name
+- Add 1-2 most vibe-relevant review sentences to the performance retrieval doc
+- Performance docs go from ~46 tokens to ~150+ tokens
+
+**Step 3: Generate show-level review summaries (new doc type)**
+- For shows with 5+ reviews, use Haiku to generate a ~200-token "fan consensus"
+- New `review_summary` retrieval doc type
+- Helps with queries like "what's the consensus on 12/2/97"
+
+**Step 4: Re-embed all enriched documents**
+- Regenerate all 42K+ retrieval docs with new content
+- Re-embed with OpenAI text-embedding-3-small
+- Cost: ~$0.10
+
+### Data Analysis
+
+| Metric | Value |
+|--------|-------|
+| Total reviews | 16,194 |
+| Shows with reviews | 2,395 |
+| Median reviews per show | 5 |
+| Avg review length | 1,510 chars (~300 tokens) |
+| Reviews mentioning "funk" | 3,164 (20%) |
+| Reviews mentioning "hose" | 2,993 (18%) |
+| Reviews mentioning "groove" | 2,598 (16%) |
+| Reviews mentioning "space/spacey" | 1,928 (12%) |
+| Reviews mentioning "dark" | 1,562 (10%) |
+| Reviews mentioning "type II" | 830 (5%) |
+
+### Cost Estimate
+
+| Item | Cost |
+|------|------|
+| Vibe classification (5,043 calls with reviews) | ~$1.00 |
+| Review summaries (2,395 shows) | ~$0.50 |
+| Re-embedding | ~$0.10 |
+| **Total** | **~$1.60** |
+
+---
+
 ## Appendix B: Risk Register
 
 | Risk | Likelihood | Impact | Mitigation |
