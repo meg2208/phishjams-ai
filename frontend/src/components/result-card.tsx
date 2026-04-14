@@ -86,9 +86,13 @@ export default function ResultCard({
           >
             More like this
           </button>
-          {result.has_recording && (
+          {result.has_recording && result.show_date && (
             <a
-              href={`https://phish.in/${result.show_date}`}
+              href={
+                result.song_name
+                  ? `https://phish.in/${result.show_date}/${result.song_name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/-+$/, "")}`
+                  : `https://phish.in/${result.show_date}`
+              }
               target="_blank"
               rel="noopener noreferrer"
               className="text-xs text-blue-400 hover:text-blue-300 whitespace-nowrap"
