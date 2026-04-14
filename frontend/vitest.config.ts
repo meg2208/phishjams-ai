@@ -4,6 +4,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   plugins: [react()],
   test: {
-    environment: "jsdom",
+    // Switch to "jsdom" (and install the jsdom dep) when we add React component tests.
+    environment: "node",
   },
 });

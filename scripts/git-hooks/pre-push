@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Pre-push hook: run the full CI check suite locally before anything hits origin.
+# Bypass only in a true emergency with `git push --no-verify` — and then own the fallout.
+set -euo pipefail
+ROOT="$(git rev-parse --show-toplevel)"
+exec "$ROOT/scripts/check.sh"

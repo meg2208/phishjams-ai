@@ -44,6 +44,7 @@ python_version = "3.12"
 strict = false
 ignore_missing_imports = true
 disallow_untyped_defs = false
+plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
 module = [
@@ -52,7 +53,6 @@ module = [
     "phishjams.generation.documents",
 ]
 ignore_errors = true
-plugins = ["pydantic.mypy"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
