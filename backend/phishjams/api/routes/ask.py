@@ -25,7 +25,7 @@ router = APIRouter()
 class AskRequest(BaseModel):
     """Unified search + ask request."""
 
-    question: str
+    question: str = Field(..., max_length=1000)
     filters: dict = Field(default_factory=dict)
 
 
@@ -73,6 +73,19 @@ class AskResponse(BaseModel):
 @router.post("/ask", response_model=AskResponse)
 async def ask(request: AskRequest, db: AsyncSession = Depends(get_db)) -> AskResponse:  # noqa: B008
     """Unified search + AI answer. Always returns results. Answer may be null on LLM failure."""
+    import re
+
+    # Basic prompt injection filter — strip common injection patterns
+    sanitized_q = re.sub(
+        r"(ignore\s+(all\s+)?(previous\s+)?instructions|"
+        r"system\s*prompt|you\s+are\s+now|pretend\s+you\s+are|"
+        r"disregard\s+(all\s+)?rules)",
+        "",
+        request.question,
+        flags=re.IGNORECASE,
+    ).strip()
+    if not sanitized_q:
+        sanitized_q = request.question  # fallback if everything was stripped
 
     # 1. Parse query and build filters
     parsed = parse_query(request.question)
@@ -127,7 +140,7 @@ async def ask(request: AskRequest, db: AsyncSession = Depends(get_db)) -> AskRes
 
     try:
         answer_data = await generate_answer(
-            question=request.question,
+            question=sanitized_q,
             search_results=full_results,
         )
         answer_text = answer_data["answer"]

@@ -29,7 +29,7 @@ class SearchFilters(BaseModel):
 class SearchRequest(BaseModel):
     """Search request body."""
 
-    query: str
+    query: str = Field(..., max_length=500)
     filters: SearchFilters = SearchFilters()
     limit: int = Field(10, ge=1, le=50)
     offset: int = Field(0, ge=0)

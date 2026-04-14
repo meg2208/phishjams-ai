@@ -1,5 +1,7 @@
 "use client";
 
+import DOMPurify from "dompurify";
+
 interface AIAnswerData {
   answer: string;
   citations: { index: number; show_date?: string | null }[];
@@ -47,7 +49,12 @@ export default function AIAnswer({
       <div
         className="text-gray-200 leading-relaxed prose prose-invert prose-sm max-w-none
           [&_strong]:text-gray-100 [&_p]:mb-3 [&_a]:no-underline"
-        dangerouslySetInnerHTML={{ __html: formatMarkdown(formattedAnswer) }}
+        dangerouslySetInnerHTML={{
+          __html: DOMPurify.sanitize(formatMarkdown(formattedAnswer), {
+            ALLOWED_TAGS: ["p", "strong", "br", "a"],
+            ALLOWED_ATTR: ["href", "class"],
+          }),
+        }}
       />
     </div>
   );

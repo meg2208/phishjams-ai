@@ -140,6 +140,11 @@ async def generate_answer(
 
     answer_text = data["content"][0]["text"]
 
+    # Strip any HTML tags from LLM output (XSS prevention)
+    import re
+
+    answer_text = re.sub(r"<[^>]+>", "", answer_text)
+
     return {
         "answer": answer_text,
         "citations": citations,
