@@ -7,13 +7,14 @@ If the LLM is unavailable, results still return with answer=null.
 
 import logging
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from phishjams.ai.answer import generate_answer
 from phishjams.ai.query_understanding import parse_query
+from phishjams.api.middleware.rate_limit import limiter
 from phishjams.db.session import get_db
 from phishjams.search.hybrid import hybrid_search, resolve_aliases
 
@@ -71,7 +72,12 @@ class AskResponse(BaseModel):
 
 
 @router.post("/ask", response_model=AskResponse)
-async def ask(request: AskRequest, db: AsyncSession = Depends(get_db)) -> AskResponse:  # noqa: B008
+@limiter.limit("10/minute")
+async def ask(
+    request: Request,
+    body: AskRequest,
+    db: AsyncSession = Depends(get_db),  # noqa: B008
+) -> AskResponse:
     """Unified search + AI answer. Always returns results. Answer may be null on LLM failure."""
     import re
 
@@ -81,26 +87,26 @@ async def ask(request: AskRequest, db: AsyncSession = Depends(get_db)) -> AskRes
         r"system\s*prompt|you\s+are\s+now|pretend\s+you\s+are|"
         r"disregard\s+(all\s+)?rules)",
         "",
-        request.question,
+        body.question,
         flags=re.IGNORECASE,
     ).strip()
     if not sanitized_q:
-        sanitized_q = request.question  # fallback if everything was stripped
+        sanitized_q = body.question  # fallback if everything was stripped
 
     # 1. Parse query and build filters
-    parsed = parse_query(request.question)
+    parsed = parse_query(body.question)
     auto_filters = parsed.to_filters()
-    merged_filters = {**auto_filters, **request.filters}
+    merged_filters = {**auto_filters, **body.filters}
 
     # 2. Check for nickname match (e.g., "Tahoe Tweezer" → 2013-07-31)
     from phishjams.search.hybrid import resolve_nickname
 
-    nickname_filters = await resolve_nickname(request.question, db)
+    nickname_filters = await resolve_nickname(body.question, db)
     if nickname_filters:
         merged_filters.update(nickname_filters)
 
     # 3. Resolve aliases and build search query
-    resolved = await resolve_aliases(request.question, db)
+    resolved = await resolve_aliases(body.question, db)
 
     # 4. Build the best search query
     if parsed.is_vibe_query:
@@ -110,9 +116,9 @@ async def ask(request: AskRequest, db: AsyncSession = Depends(get_db)) -> AskRes
         # Strip "jam/jams" from query to avoid matching the song "Jam"
         import re
 
-        search_query = re.sub(r"\bjams?\b", "", request.question, flags=re.IGNORECASE).strip()
+        search_query = re.sub(r"\bjams?\b", "", body.question, flags=re.IGNORECASE).strip()
         if not search_query:
-            search_query = request.question
+            search_query = body.question
     logger.info("Search query: '%s' (vibe=%s)", search_query, parsed.is_vibe_query)
 
     # 4. Search — this ALWAYS runs
@@ -151,7 +157,7 @@ async def ask(request: AskRequest, db: AsyncSession = Depends(get_db)) -> AskRes
         metadata = {"error": "ai_unavailable"}
 
     return AskResponse(
-        question=request.question,
+        question=body.question,
         resolved_query=resolved,
         results=[SearchResultItem(**r) for r in results],
         answer=answer_text,

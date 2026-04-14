@@ -1,10 +1,11 @@
 """Search API endpoint."""
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from phishjams.api.middleware.rate_limit import limiter
 from phishjams.db.session import get_db
 from phishjams.search.hybrid import hybrid_search, resolve_aliases
 
@@ -66,13 +67,18 @@ class SearchResponse(BaseModel):
 
 
 @router.post("/search", response_model=SearchResponse)
-async def search(request: SearchRequest, db: AsyncSession = Depends(get_db)) -> SearchResponse:  # noqa: B008
+@limiter.limit("30/minute")
+async def search(
+    request: Request,
+    body: SearchRequest,
+    db: AsyncSession = Depends(get_db),  # noqa: B008
+) -> SearchResponse:
     """Hybrid search over Phish performance and show documents."""
     # Resolve aliases for display
-    resolved = await resolve_aliases(request.query, db)
+    resolved = await resolve_aliases(body.query, db)
 
     # Build filter dict
-    filters = request.filters.model_dump(exclude_none=True)
+    filters = body.filters.model_dump(exclude_none=True)
     if not filters.get("jamchart_only"):
         filters.pop("jamchart_only", None)
     if not filters.get("has_recording"):
@@ -80,19 +86,19 @@ async def search(request: SearchRequest, db: AsyncSession = Depends(get_db)) -> 
 
     results = await hybrid_search(
         db=db,
-        query=request.query,
+        query=body.query,
         filters=filters,
-        limit=request.limit,
-        offset=request.offset,
+        limit=body.limit,
+        offset=body.offset,
     )
 
     return SearchResponse(
-        query=request.query,
+        query=body.query,
         resolved_query=resolved,
         results=[SearchResult(**r) for r in results],
         total=len(results),
-        limit=request.limit,
-        offset=request.offset,
+        limit=body.limit,
+        offset=body.offset,
     )
 
 
@@ -104,7 +110,12 @@ class SimilarRequest(BaseModel):
 
 
 @router.post("/search/similar", response_model=SearchResponse)
-async def similar(request: SimilarRequest, db: AsyncSession = Depends(get_db)) -> SearchResponse:  # noqa: B008
+@limiter.limit("30/minute")
+async def similar(
+    request: Request,
+    body: SimilarRequest,
+    db: AsyncSession = Depends(get_db),  # noqa: B008
+) -> SearchResponse:
     """Find performances similar to a given document using embedding similarity."""
     # Get the embedding for the source document
     emb_result = await db.execute(
@@ -114,7 +125,7 @@ async def similar(request: SimilarRequest, db: AsyncSession = Depends(get_db)) -
             JOIN retrieval_documents rd ON rd.id = de.document_id
             WHERE de.document_id::text = :doc_id
         """),
-        {"doc_id": request.document_id},
+        {"doc_id": body.document_id},
     )
     row = emb_result.first()
     if not row:
@@ -126,7 +137,7 @@ async def similar(request: SimilarRequest, db: AsyncSession = Depends(get_db)) -
     # Get the song name so we can exclude same-song results
     song_result = await db.execute(
         text("SELECT song_name FROM retrieval_documents WHERE id::text = :doc_id"),
-        {"doc_id": request.document_id},
+        {"doc_id": body.document_id},
     )
     source_song = song_result.scalar_one_or_none()
 
@@ -171,9 +182,9 @@ async def similar(request: SimilarRequest, db: AsyncSession = Depends(get_db)) -
         results_sql,
         {
             "src_emb": vec_str,
-            "doc_id": request.document_id,
+            "doc_id": body.document_id,
             "src_song": source_song or "",
-            "lim": request.limit,
+            "lim": body.limit,
         },
     )
 
@@ -203,6 +214,6 @@ async def similar(request: SimilarRequest, db: AsyncSession = Depends(get_db)) -
         resolved_query=source_title,
         results=results,
         total=len(results),
-        limit=request.limit,
+        limit=body.limit,
         offset=0,
     )
