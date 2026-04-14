@@ -1,3 +1,6 @@
+"use client";
+
+import { useRouter } from "next/navigation";
 import type { SearchResult } from "@/lib/api";
 
 function formatDuration(seconds: number | null): string {
@@ -14,6 +17,7 @@ export default function ResultCard({
   result: SearchResult;
   index: number;
 }) {
+  const router = useRouter();
   const duration = formatDuration(result.duration);
 
   return (
@@ -74,6 +78,14 @@ export default function ResultCard({
           {result.era && (
             <span className="text-xs text-gray-500">{result.era}</span>
           )}
+          <button
+            onClick={() =>
+              router.push(`/search?similar=${encodeURIComponent(result.id)}`)
+            }
+            className="text-xs text-purple-400 hover:text-purple-300 whitespace-nowrap"
+          >
+            More like this
+          </button>
           {result.has_recording && (
             <a
               href={`https://phish.in/${result.show_date}`}

@@ -51,6 +51,23 @@ export async function askAndSearch(question: string): Promise<UnifiedResponse> {
   return res.json();
 }
 
+export interface SimilarResponse {
+  query: string;
+  resolved_query: string;
+  results: SearchResult[];
+  total: number;
+}
+
+export async function findSimilar(documentId: string): Promise<SimilarResponse> {
+  const res = await fetch(`${API_URL}/api/search/similar`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ document_id: documentId }),
+  });
+  if (!res.ok) throw new Error(`Similar search failed: ${res.status}`);
+  return res.json();
+}
+
 export async function getShow(date: string): Promise<Record<string, unknown>> {
   const res = await fetch(`${API_URL}/api/shows/${date}`);
   if (!res.ok) throw new Error(`Show fetch failed: ${res.status}`);

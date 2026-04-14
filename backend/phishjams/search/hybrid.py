@@ -144,6 +144,15 @@ def _build_filter_sql(filters: dict) -> tuple[str, dict]:
     if filters.get("doc_type"):
         clauses.append("rd.doc_type = :doc_type")
         params["doc_type"] = filters["doc_type"]
+    if filters.get("min_gap"):
+        clauses.append("rd.doc_type = 'performance'")
+        # Join to performances to filter by gap
+        clauses.append("""
+            rd.performance_id IN (
+                SELECT id FROM performances WHERE gap >= :min_gap
+            )
+        """)
+        params["min_gap"] = filters["min_gap"]
 
     where = " AND ".join(clauses) if clauses else "1=1"
     return where, params

@@ -5,35 +5,61 @@ import { useEffect, useState, Suspense } from "react";
 import SearchBar from "@/components/search-bar";
 import AIAnswer from "@/components/ai-answer";
 import ResultCard from "@/components/result-card";
-import { askAndSearch, type UnifiedResponse } from "@/lib/api";
+import {
+  askAndSearch,
+  findSimilar,
+  type UnifiedResponse,
+  type SearchResult,
+} from "@/lib/api";
 
 function SearchContent() {
   const searchParams = useSearchParams();
   const query = searchParams.get("q") || "";
+  const similarId = searchParams.get("similar") || "";
 
   const [data, setData] = useState<UnifiedResponse | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!query) return;
+    if (!query && !similarId) return;
 
     setIsLoading(true);
     setError(null);
     setData(null);
 
-    askAndSearch(query)
-      .then((response) => {
-        setData(response);
-        setIsLoading(false);
-      })
-      .catch((err) => {
-        setError(err.message);
-        setIsLoading(false);
-      });
-  }, [query]);
+    if (similarId) {
+      // "More Like This" mode — similarity search, no AI answer
+      findSimilar(similarId)
+        .then((response) => {
+          setData({
+            question: response.query,
+            resolved_query: response.resolved_query,
+            results: response.results,
+            answer: null,
+            citations: [],
+            metadata: {},
+          });
+          setIsLoading(false);
+        })
+        .catch((err) => {
+          setError(err.message);
+          setIsLoading(false);
+        });
+    } else {
+      askAndSearch(query)
+        .then((response) => {
+          setData(response);
+          setIsLoading(false);
+        })
+        .catch((err) => {
+          setError(err.message);
+          setIsLoading(false);
+        });
+    }
+  }, [query, similarId]);
 
-  if (!query) {
+  if (!query && !similarId) {
     return (
       <div className="text-center py-20 text-gray-500">
         Enter a search query to get started.

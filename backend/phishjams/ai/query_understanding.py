@@ -87,6 +87,9 @@ class ParsedQuery:
             filters["song"] = self.songs[0]
         if any(d in ("jamchart", "jam chart", "jam-chart") for d in self.structural):
             filters["jamchart_only"] = True
+        if "bustout" in self.structural:
+            filters["min_gap"] = 50
+            filters["sort"] = "gap_desc"
         # Jam descriptors suggest we want notable performances
         if self.jam_descriptors and "best" in self.superlatives:
             filters["jamchart_only"] = True

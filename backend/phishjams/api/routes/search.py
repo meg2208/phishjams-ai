@@ -1,7 +1,8 @@
 """Search API endpoint."""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from phishjams.db.session import get_db
@@ -92,4 +93,87 @@ async def search(request: SearchRequest, db: AsyncSession = Depends(get_db)) -> 
         total=len(results),
         limit=request.limit,
         offset=request.offset,
+    )
+
+
+class SimilarRequest(BaseModel):
+    """Request for "More Like This" similarity search."""
+
+    document_id: str
+    limit: int = Field(10, ge=1, le=50)
+
+
+@router.post("/search/similar", response_model=SearchResponse)
+async def similar(request: SimilarRequest, db: AsyncSession = Depends(get_db)) -> SearchResponse:  # noqa: B008
+    """Find performances similar to a given document using embedding similarity."""
+    # Get the embedding for the source document
+    emb_result = await db.execute(
+        text("""
+            SELECT de.embedding, rd.title
+            FROM document_embeddings de
+            JOIN retrieval_documents rd ON rd.id = de.document_id
+            WHERE de.document_id::text = :doc_id
+        """),
+        {"doc_id": request.document_id},
+    )
+    row = emb_result.first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    source_embedding = row[0]
+    source_title = row[1]
+
+    # Dense-only similarity search (no sparse needed for "more like this")
+    results_sql = text("""
+        SELECT rd.id::text, rd.doc_type, rd.title,
+               LEFT(rd.body, 300) as snippet, rd.show_date::text,
+               rd.song_name, rd.venue_name, rd.year, rd.era,
+               rd.is_jamchart, rd.duration, rd.tags,
+               rd.has_recording, rd.rating,
+               de.embedding <=> cast(:src_emb as vector) as distance
+        FROM document_embeddings de
+        JOIN retrieval_documents rd ON rd.id = de.document_id
+        WHERE de.document_id::text != :doc_id
+        ORDER BY de.embedding <=> cast(:src_emb as vector)
+        LIMIT :lim
+    """)
+
+    # source_embedding may be a pgvector string or list — ensure it's a proper vector literal
+    if isinstance(source_embedding, str):
+        vec_str = source_embedding  # already in pgvector format
+    else:
+        vec_str = "[" + ",".join(str(x) for x in source_embedding) + "]"
+    result = await db.execute(
+        results_sql,
+        {"src_emb": vec_str, "doc_id": request.document_id, "lim": request.limit},
+    )
+
+    results = []
+    for r in result.all():
+        results.append(
+            SearchResult(
+                id=r[0],
+                doc_type=r[1],
+                title=r[2],
+                snippet=r[3] or "",
+                show_date=r[4],
+                song_name=r[5],
+                venue=r[6],
+                year=r[7],
+                era=r[8],
+                is_jamchart=r[9] or False,
+                duration=r[10],
+                tags=r[11],
+                has_recording=r[12] or False,
+                rating=r[13],
+            )
+        )
+
+    return SearchResponse(
+        query=f"Similar to: {source_title}",
+        resolved_query=source_title,
+        results=results,
+        total=len(results),
+        limit=request.limit,
+        offset=0,
     )
