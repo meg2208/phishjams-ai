@@ -16,7 +16,7 @@ class SearchFilters(BaseModel):
     """Search filter parameters."""
 
     year: int | None = None
-    year_range: list[int] | None = Field(None, min_length=2, max_length=2)
+    year_range: list[int] | None = Field(default=None, min_length=2, max_length=2)
     era: str | None = None
     song: str | None = None
     venue: str | None = None

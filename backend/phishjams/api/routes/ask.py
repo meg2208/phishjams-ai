@@ -136,8 +136,8 @@ async def ask(
             sql_text("SELECT body FROM retrieval_documents WHERE id::text = :doc_id"),
             {"doc_id": r["id"]},
         )
-        body = doc_result.scalar_one_or_none()
-        full_results.append({**r, "body": body or r["snippet"]})
+        doc_body = doc_result.scalar_one_or_none()
+        full_results.append({**r, "body": doc_body or r["snippet"]})
 
     # 5. Generate AI answer — if this fails, we still return results
     answer_text = None

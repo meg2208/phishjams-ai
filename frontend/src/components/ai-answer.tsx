@@ -61,7 +61,7 @@ export default function AIAnswer({
 }
 
 function formatMarkdown(text: string): string {
-  let html = text
+  const html = text
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
     .replace(/\n\n/g, "</p><p>")
     .replace(/\n/g, "<br/>");

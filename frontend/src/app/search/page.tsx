@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useEffect, useState, Suspense } from "react";
 import SearchBar from "@/components/search-bar";
@@ -9,7 +10,6 @@ import {
   askAndSearch,
   findSimilar,
   type UnifiedResponse,
-  type SearchResult,
 } from "@/lib/api";
 
 function SearchContent() {
@@ -100,9 +100,9 @@ function SearchContent() {
             <p className="text-sm text-gray-400 mb-3">
               Showing different songs with a similar feel and energy
             </p>
-            <a href="/" className="text-sm text-blue-400 hover:text-blue-300">
+            <Link href="/" className="text-sm text-blue-400 hover:text-blue-300">
               &larr; Back to search
-            </a>
+            </Link>
           </div>
         );
       })()}
@@ -175,9 +175,9 @@ export default function SearchPage() {
     <div className="min-h-screen flex flex-col">
       <header className="border-b border-gray-800 px-4 py-3">
         <div className="max-w-4xl mx-auto flex items-center gap-4">
-          <a href="/" className="text-xl font-bold text-blue-400 shrink-0">
+          <Link href="/" className="text-xl font-bold text-blue-400 shrink-0">
             Phish Jams AI
-          </a>
+          </Link>
           <SearchBar initialQuery={query} size="small" />
         </div>
       </header>

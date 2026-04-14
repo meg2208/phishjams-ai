@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 interface Song {
@@ -79,9 +81,9 @@ export default async function ShowPage({
           <p className="text-gray-400 mb-6">
             No show found for {date}
           </p>
-          <a href="/" className="text-blue-400 hover:text-blue-300">
+          <Link href="/" className="text-blue-400 hover:text-blue-300">
             Back to search
-          </a>
+          </Link>
         </div>
       </div>
     );
@@ -96,9 +98,9 @@ export default async function ShowPage({
       {/* Header */}
       <header className="border-b border-gray-800 px-4 py-3">
         <div className="max-w-4xl mx-auto flex items-center gap-4">
-          <a href="/" className="text-xl font-bold text-blue-400">
+          <Link href="/" className="text-xl font-bold text-blue-400">
             Phish Jams AI
-          </a>
+          </Link>
         </div>
       </header>
 
