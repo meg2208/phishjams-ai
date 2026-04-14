@@ -82,7 +82,7 @@ export default function ResultCard({
             onClick={() =>
               router.push(`/search?similar=${encodeURIComponent(result.id)}`)
             }
-            className="text-xs text-purple-400 hover:text-purple-300 whitespace-nowrap"
+            className="text-xs text-purple-400 hover:text-purple-300 whitespace-nowrap cursor-pointer"
           >
             More like this
           </button>
