@@ -112,10 +112,8 @@ function SearchContent() {
         data={
           data
             ? {
-                question: data.question,
                 answer: data.answer || "",
                 citations: data.citations,
-                metadata: data.metadata,
               }
             : null
         }
