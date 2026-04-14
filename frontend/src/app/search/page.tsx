@@ -69,6 +69,22 @@ function SearchContent() {
 
   return (
     <div className="space-y-6">
+      {/* "More Like This" header when in similarity mode */}
+      {similarId && data && (
+        <div className="bg-gradient-to-r from-purple-900/30 to-gray-900/30 border border-purple-800/50 rounded-xl p-5">
+          <div className="flex items-center gap-2 mb-1">
+            <div className="w-2 h-2 bg-purple-500 rounded-full"></div>
+            <span className="text-sm font-medium text-purple-300">More Like This</span>
+          </div>
+          <p className="text-lg text-gray-200">
+            Performances with a similar vibe to <span className="font-semibold text-purple-200">{data.resolved_query}</span>
+          </p>
+          <a href="/" className="text-sm text-gray-500 hover:text-gray-400 mt-2 inline-block">
+            &larr; Back to search
+          </a>
+        </div>
+      )}
+
       {/* AI Answer — shows skeleton while loading, answer when ready, nothing if null */}
       <AIAnswer
         data={
