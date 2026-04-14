@@ -16,6 +16,8 @@ class ParsedQuery:
     original: str
     cleaned: str  # query with extracted entities removed/resolved
     songs: list[str] = field(default_factory=list)
+    suite_name: str | None = None  # detected jam suite (e.g., "Mike's Groove")
+    suite_songs: list[str] = field(default_factory=list)  # component songs
     years: list[int] = field(default_factory=list)
     year_range: tuple[int, int] | None = None
     eras: list[str] = field(default_factory=list)
@@ -26,6 +28,8 @@ class ParsedQuery:
     is_segue_query: bool = False
     segue_songs: list[str] = field(default_factory=list)  # ["DWD", "Gin"] for "DWD > Gin"
     is_vibe_query: bool = False  # True when query is about a jam style, not a specific song
+    position: str | None = None  # opener, closer, encore
+    set_filter: int | None = None  # 1, 2, 3, 10 (encore)
 
     def to_search_query(self) -> str:
         """Rewrite the query to be better for embedding search.
@@ -93,7 +97,29 @@ class ParsedQuery:
         # Jam descriptors suggest we want notable performances
         if self.jam_descriptors and "best" in self.superlatives:
             filters["jamchart_only"] = True
+        # Positional filters
+        if self.set_filter:
+            filters["set_number"] = self.set_filter
+        if self.position == "opener":
+            filters["position_in_set"] = 1
+        elif self.position == "closer":
+            filters["is_closer"] = True
         return filters
+
+
+# Known multi-song jam suites
+JAM_SUITES: dict[str, list[str]] = {
+    "mike's groove": ["Mike's Song", "I Am Hydrogen", "Weekapaug Groove"],
+    "mikes groove": ["Mike's Song", "I Am Hydrogen", "Weekapaug Groove"],
+    "forbin > mockingbird": ["Colonel Forbin's Ascent", "Fly Famous Mockingbird"],
+    "forbin mockingbird": ["Colonel Forbin's Ascent", "Fly Famous Mockingbird"],
+    "curtain with": ["The Curtain", "The Curtain With"],
+    "tweezerfest": ["Tweezer", "Tweezer Reprise"],
+    "cities combo": ["Cities", "Cities"],
+    "mango song combo": ["The Mango Song", "The Mango Song"],
+    "horse > silent": ["The Horse", "Silent in the Morning"],
+    "hold your head up": ["Hold Your Head Up", "Love You", "Hold Your Head Up"],
+}
 
 
 # Date patterns
@@ -158,7 +184,16 @@ def parse_query(query: str) -> ParsedQuery:
     """Parse a natural language Phish query into structured components."""
     parsed = ParsedQuery(original=query, cleaned=query)
 
-    # Check for segue query first
+    # Check for jam suite names first (e.g., "Mike's Groove", "Forbin > Mockingbird")
+    query_lower = query.lower()
+    for suite_name, suite_songs in JAM_SUITES.items():
+        if suite_name in query_lower:
+            parsed.suite_name = suite_name
+            parsed.suite_songs = suite_songs
+            parsed.songs = suite_songs  # treat component songs as the song filter
+            break
+
+    # Check for segue query
     segue_match = SEGUE_PATTERN.match(query)
     if segue_match:
         parsed.is_segue_query = True
@@ -263,6 +298,29 @@ def parse_query(query: str) -> ParsedQuery:
     # Extract structural terms
     for match in STRUCTURAL.finditer(query):
         parsed.structural.append(match.group().lower())
+
+    # Extract positional terms
+    ql = query.lower()
+    if "opener" in ql or "opened" in ql or "first song" in ql:
+        parsed.position = "opener"
+    elif "closer" in ql or "closed" in ql or "last song" in ql:
+        parsed.position = "closer"
+
+    # Set-specific patterns
+    if re.search(r"\bfirst\s+set\b", ql) or re.search(r"\bset\s*1\b", ql):
+        parsed.set_filter = 1
+    elif re.search(r"\bsecond\s+set\b", ql) or re.search(r"\bset\s*2\b", ql):
+        parsed.set_filter = 2
+    elif "encore" in ql:
+        parsed.set_filter = 10
+
+    # "second set opener" = set 2 + position 1
+    if re.search(r"\bsecond\s+set\s+opener\b", ql):
+        parsed.set_filter = 2
+        parsed.position = "opener"
+    elif re.search(r"\bfirst\s+set\s+closer\b", ql):
+        parsed.set_filter = 1
+        parsed.position = "closer"
 
     # Extract superlatives
     for match in SUPERLATIVES.finditer(query):

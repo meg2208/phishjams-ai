@@ -146,13 +146,29 @@ def _build_filter_sql(filters: dict) -> tuple[str, dict]:
         params["doc_type"] = filters["doc_type"]
     if filters.get("min_gap"):
         clauses.append("rd.doc_type = 'performance'")
-        # Join to performances to filter by gap
         clauses.append("""
             rd.performance_id IN (
                 SELECT id FROM performances WHERE gap >= :min_gap
             )
         """)
         params["min_gap"] = filters["min_gap"]
+    if filters.get("set_number"):
+        clauses.append("rd.set_number = :set_number")
+        params["set_number"] = filters["set_number"]
+    if filters.get("position_in_set"):
+        clauses.append("rd.position_in_set = :position_in_set")
+        params["position_in_set"] = filters["position_in_set"]
+    if filters.get("is_closer"):
+        # Closer = last song in set (highest position)
+        clauses.append("""
+            rd.performance_id IN (
+                SELECT p.id FROM performances p
+                WHERE p.position_in_set = (
+                    SELECT MAX(p2.position_in_set) FROM performances p2
+                    WHERE p2.show_id = p.show_id AND p2.set_number = p.set_number
+                )
+            )
+        """)
 
     where = " AND ".join(clauses) if clauses else "1=1"
     return where, params
