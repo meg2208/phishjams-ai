@@ -123,20 +123,44 @@ async def similar(request: SimilarRequest, db: AsyncSession = Depends(get_db)) -
     source_embedding = row[0]
     source_title = row[1]
 
-    # Dense-only similarity search (no sparse needed for "more like this")
-    results_sql = text("""
-        SELECT rd.id::text, rd.doc_type, rd.title,
-               LEFT(rd.body, 300) as snippet, rd.show_date::text,
-               rd.song_name, rd.venue_name, rd.year, rd.era,
-               rd.is_jamchart, rd.duration, rd.tags,
-               rd.has_recording, rd.rating,
-               de.embedding <=> cast(:src_emb as vector) as distance
-        FROM document_embeddings de
-        JOIN retrieval_documents rd ON rd.id = de.document_id
-        WHERE de.document_id::text != :doc_id
-        ORDER BY de.embedding <=> cast(:src_emb as vector)
-        LIMIT :lim
-    """)
+    # Get the song name so we can exclude same-song results
+    song_result = await db.execute(
+        text("SELECT song_name FROM retrieval_documents WHERE id::text = :doc_id"),
+        {"doc_id": request.document_id},
+    )
+    source_song = song_result.scalar_one_or_none()
+
+    # Use sequential scan for filtered similarity — HNSW can't pre-filter on joined cols
+    # This is slightly slower but necessary to exclude same-song results
+    if source_song:
+        await db.execute(text("SET LOCAL enable_indexscan = off"))
+        results_sql = text("""
+            SELECT rd.id::text, rd.doc_type, rd.title,
+                   LEFT(rd.body, 300) as snippet, rd.show_date::text,
+                   rd.song_name, rd.venue_name, rd.year, rd.era,
+                   rd.is_jamchart, rd.duration, rd.tags,
+                   rd.has_recording, rd.rating,
+                   de.embedding <=> cast(:src_emb as vector) as distance
+            FROM document_embeddings de
+            JOIN retrieval_documents rd ON rd.id = de.document_id
+            WHERE rd.song_name IS NOT NULL AND rd.song_name != :src_song
+            ORDER BY distance
+            LIMIT :lim
+        """)
+    else:
+        results_sql = text("""
+            SELECT rd.id::text, rd.doc_type, rd.title,
+                   LEFT(rd.body, 300) as snippet, rd.show_date::text,
+                   rd.song_name, rd.venue_name, rd.year, rd.era,
+                   rd.is_jamchart, rd.duration, rd.tags,
+                   rd.has_recording, rd.rating,
+                   de.embedding <=> cast(:src_emb as vector) as distance
+            FROM document_embeddings de
+            JOIN retrieval_documents rd ON rd.id = de.document_id
+            WHERE de.document_id::text != :doc_id
+            ORDER BY de.embedding <=> cast(:src_emb as vector)
+            LIMIT :lim
+        """)
 
     # source_embedding may be a pgvector string or list — ensure it's a proper vector literal
     if isinstance(source_embedding, str):
@@ -145,7 +169,12 @@ async def similar(request: SimilarRequest, db: AsyncSession = Depends(get_db)) -
         vec_str = "[" + ",".join(str(x) for x in source_embedding) + "]"
     result = await db.execute(
         results_sql,
-        {"src_emb": vec_str, "doc_id": request.document_id, "lim": request.limit},
+        {
+            "src_emb": vec_str,
+            "doc_id": request.document_id,
+            "src_song": source_song or "",
+            "lim": request.limit,
+        },
     )
 
     results = []
