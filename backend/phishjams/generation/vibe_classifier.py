@@ -179,9 +179,10 @@ async def classify_all_jamchart_performances(db: AsyncSession) -> int:
     total = len(perfs)
     logger.info("Classifying %d performances with reviews + jam chart notes", total)
 
-    semaphore = asyncio.Semaphore(2)
+    # Sequential with 1s delay — avoids rate limits entirely
+    semaphore = asyncio.Semaphore(1)
     count = 0
-    batch_size = 10
+    batch_size = 5
 
     async with httpx.AsyncClient(timeout=60.0) as client:
         for batch_start in range(0, total, batch_size):
@@ -220,24 +221,31 @@ async def classify_all_jamchart_performances(db: AsyncSession) -> int:
 
                 tags_csv = ",".join(vibe_tags) if vibe_tags else "unclassified"
 
-                await db.execute(
-                    text("""
-                        UPDATE performances
-                        SET vibe_tags = string_to_array(:tags, ','),
-                            jam_type = :jam_type,
-                            energy_arc = :energy_arc,
-                            vibe_description = :vibe_desc
-                        WHERE id = cast(:perf_id as uuid)
-                    """),
-                    {
-                        "tags": tags_csv,
-                        "jam_type": (jam_type[:10] if jam_type else "unknown"),
-                        "energy_arc": (energy_arc[:500] if energy_arc else ""),
-                        "vibe_desc": (vibe_desc[:1000] if vibe_desc else ""),
-                        "perf_id": perf_id,
-                    },
-                )
-                count += 1
+                try:
+                    # Sanitize text fields
+                    safe_arc = (energy_arc[:500] if energy_arc else "").replace("\x00", "")
+                    safe_desc = (vibe_desc[:1000] if vibe_desc else "").replace("\x00", "")
+                    await db.execute(
+                        text("""
+                            UPDATE performances
+                            SET vibe_tags = string_to_array(:tags, ','),
+                                jam_type = :jam_type,
+                                energy_arc = :energy_arc,
+                                vibe_description = :vibe_desc
+                            WHERE id = cast(:perf_id as uuid)
+                        """),
+                        {
+                            "tags": tags_csv,
+                            "jam_type": (jam_type[:10] if jam_type else "unknown"),
+                            "energy_arc": safe_arc,
+                            "vibe_desc": safe_desc,
+                            "perf_id": perf_id,
+                        },
+                    )
+                    count += 1
+                except Exception:
+                    logger.warning("DB write failed for %s, skipping", perf_id)
+                    await db.rollback()
 
             await db.commit()
             logger.info(

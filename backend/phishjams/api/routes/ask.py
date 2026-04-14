@@ -89,9 +89,18 @@ async def ask(request: AskRequest, db: AsyncSession = Depends(get_db)) -> AskRes
     # 3. Resolve aliases and build search query
     resolved = await resolve_aliases(request.question, db)
 
-    # 4. For vibe queries, use expanded search terms instead of raw query
-    search_query = parsed.to_search_query() if parsed.is_vibe_query else request.question
-    logger.info("Vibe query: %s, search_query: '%s'", parsed.is_vibe_query, search_query)
+    # 4. Build the best search query
+    if parsed.is_vibe_query:
+        # Full vibe rewrite (e.g., "cowfunk" → "funky groove rhythmic...")
+        search_query = parsed.to_search_query()
+    else:
+        # Strip "jam/jams" from query to avoid matching the song "Jam"
+        import re
+
+        search_query = re.sub(r"\bjams?\b", "", request.question, flags=re.IGNORECASE).strip()
+        if not search_query:
+            search_query = request.question
+    logger.info("Search query: '%s' (vibe=%s)", search_query, parsed.is_vibe_query)
 
     # 4. Search — this ALWAYS runs
     results = await hybrid_search(

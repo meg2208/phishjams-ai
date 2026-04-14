@@ -326,8 +326,61 @@ async def generate_performance_docs(db: AsyncSession) -> int:
         if perf.phishin_track_url:
             parts.append(f"Listen: {perf.phishin_track_url}")
 
+        # Vibe classification data (from Haiku + reviews)
+        vibe_tags = None
+        jam_type = None
+        vibe_desc = None
+        try:
+            from sqlalchemy import text as sql_text
+
+            vibe_result = await db.execute(
+                sql_text(
+                    "SELECT vibe_tags, jam_type, energy_arc, vibe_description "
+                    "FROM performances WHERE id = cast(:pid as uuid)"
+                ),
+                {"pid": str(perf.id)},
+            )
+            vibe_row = vibe_result.first()
+            if vibe_row:
+                vibe_tags = vibe_row[0]
+                jam_type = vibe_row[1]
+                _ = vibe_row[2]  # energy_arc (used in classification, not in doc)
+                vibe_desc = vibe_row[3]
+        except Exception:
+            pass
+
+        if vibe_tags and vibe_tags != ["unclassified"]:
+            parts.append(f"Vibe: {', '.join(vibe_tags)}")
+        if jam_type and jam_type not in ("unknown", "N/A"):
+            parts.append(f"Jam Type: {'Type I' if jam_type == 'I' else 'Type II'}")
+
         if perf.is_jamchart and perf.jamchart_description:
             parts.append(f"\nJam Chart Notes:\n{perf.jamchart_description}")
+
+        if vibe_desc:
+            parts.append(f"\nJam Character:\n{vibe_desc}")
+
+        # Review excerpts for this song at this show
+        review_result = await db.execute(
+            sql_text("SELECT body FROM reviews WHERE show_id = cast(:sid as uuid) LIMIT 3"),
+            {"sid": str(perf.show_id)},
+        )
+        reviews = [r[0] for r in review_result.all() if r[0]]
+        song_lower = song_name.lower()
+        review_sentences = []
+        for review in reviews:
+            for sentence in review.replace("\r\n", ". ").split(". "):
+                s = sentence.strip()
+                if song_lower in s.lower() and len(s) > 30:
+                    review_sentences.append(s[:250])
+                    if len(review_sentences) >= 2:
+                        break
+            if len(review_sentences) >= 2:
+                break
+        if review_sentences:
+            parts.append("\nFan Perspective:")
+            for rs in review_sentences:
+                parts.append(f'"{rs}"')
 
         if perf.footnote:
             parts.append(f"\nSong Notes:\n{perf.footnote}")
@@ -355,12 +408,15 @@ async def generate_performance_docs(db: AsyncSession) -> int:
         )
         doc = existing.scalar_one_or_none()
 
+        token_count = len(body.split()) * 4 // 3
+        all_tags = list(set((tags or []) + (vibe_tags or [])))
+
         if doc is None:
             doc = RetrievalDocument(
                 doc_type="performance",
                 title=title,
                 body=body,
-                token_count=len(body.split()) * 4 // 3,
+                token_count=token_count,
                 show_id=perf.show_id,
                 performance_id=perf.id,
                 song_id=perf.song_id,
@@ -374,12 +430,20 @@ async def generate_performance_docs(db: AsyncSession) -> int:
                 is_jamchart=perf.is_jamchart,
                 duration=perf.duration,
                 rating=show_rating,
-                tags=tags if tags else None,
+                tags=all_tags if all_tags else None,
                 has_recording=perf.phishin_track_url is not None,
                 source_system="derived",
                 content_hash=input_hash,
             )
             db.add(doc)
+            count += 1
+        elif doc.content_hash != input_hash:
+            doc.title = title
+            doc.body = body
+            doc.token_count = token_count
+            doc.content_hash = input_hash
+            doc.tags = all_tags if all_tags else None
+            doc.rating = show_rating
             count += 1
 
         if (i + 1) % 500 == 0:

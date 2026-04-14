@@ -58,6 +58,7 @@ class ParsedQuery:
             "psychedelic": "psychedelic trippy swirling exploratory mind-bending",
             "groovy": "groovy funky rhythmic dance groove",
             "machine gun": "machine gun rapid staccato aggressive Trey shredding",
+            "jam": "notable extended improvisation exploration jam chart",
         }
 
         # Build an expanded query focused on jam descriptions
@@ -207,9 +208,54 @@ def parse_query(query: str) -> ParsedQuery:
     ):
         parsed.jam_descriptors.append("cowfunk")
 
-    # Mark as vibe query if descriptors found but no specific song
-    if parsed.jam_descriptors and not parsed.songs:
+    # Detect "jam/jams" as a descriptor when used with other context
+    # "best jams" = descriptor, "best Tweezer jams" = descriptor
+    # "Jam" alone = could be the song (don't flag as descriptor)
+    query_words = [w.lower() for w in re.findall(r"\w+", query)]
+    if (
+        ("jam" in query_words or "jams" in query_words)
+        and len(query_words) > 1
+        and "jam" not in parsed.jam_descriptors
+    ):
+        parsed.jam_descriptors.append("jam")
+
+    # Mark as vibe query if REAL vibe descriptors found (not just "jam" alone)
+    # "best jams of 2024" → vibe query (jam is only descriptor, no other words suggest a song)
+    # "best Tweezer jams" → NOT vibe query (Tweezer is likely a song, keep it in search)
+    # "best cowfunk jams" → vibe query (cowfunk is a real vibe descriptor)
+    real_vibe_descriptors = [d for d in parsed.jam_descriptors if d != "jam"]
+    if real_vibe_descriptors and not parsed.songs:
         parsed.is_vibe_query = True
+    elif parsed.jam_descriptors == ["jam"] and not parsed.songs:
+        # Only "jam" descriptor with no song — check if other words look like songs
+        non_noise = [
+            w
+            for w in query_words
+            if w
+            not in (
+                "best",
+                "top",
+                "greatest",
+                "worst",
+                "favorite",
+                "jam",
+                "jams",
+                "of",
+                "the",
+                "from",
+                "in",
+                "a",
+                "an",
+                "era",
+                "period",
+                "ever",
+                "all",
+                "time",
+            )
+            and not w.isdigit()
+        ]
+        # If no meaningful non-noise words, it's a generic jam query → vibe
+        parsed.is_vibe_query = len(non_noise) == 0
 
     # Extract structural terms
     for match in STRUCTURAL.finditer(query):
