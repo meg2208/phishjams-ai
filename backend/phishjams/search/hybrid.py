@@ -65,43 +65,57 @@ async def resolve_aliases(query: str, db: AsyncSession) -> str:
     return " ".join(resolved)
 
 
-async def resolve_nickname(query: str, db: AsyncSession) -> dict | None:
-    """Check if query matches a famous performance nickname.
-
-    Returns filter dict to target the specific show/performance, or None.
-    """
+async def _find_nickname(query: str, db: AsyncSession):
+    """Match the longest n-gram in the query against nickname_lookup."""
     from phishjams.models.nickname_lookup import NicknameLookup
 
+    # Exact match first (covers single-token queries like "Tweezerfest").
     result = await db.execute(
         select(NicknameLookup).where(NicknameLookup.nickname.ilike(query.strip()))
     )
     nick = result.scalar_one_or_none()
-    if not nick:
-        # Try partial match (e.g., "Tahoe Tweezer" in "compare Tahoe Tweezer")
-        for word_count in range(4, 0, -1):
-            words = query.split()
-            for start in range(len(words) - word_count + 1):
-                candidate = " ".join(words[start : start + word_count])
-                result = await db.execute(
-                    select(NicknameLookup).where(NicknameLookup.nickname.ilike(candidate))
-                )
-                nick = result.scalar_one_or_none()
-                if nick:
-                    break
-            if nick:
-                break
+    if nick:
+        return nick
 
-    if not nick:
+    # Longest n-gram wins so "Bomb Factory Tweezerfest" beats "Tweezerfest".
+    words = query.split()
+    for word_count in range(min(4, len(words)), 0, -1):
+        for start in range(len(words) - word_count + 1):
+            candidate = " ".join(words[start : start + word_count])
+            result = await db.execute(
+                select(NicknameLookup).where(NicknameLookup.nickname.ilike(candidate))
+            )
+            nick = result.scalar_one_or_none()
+            if nick:
+                return nick
+    return None
+
+
+async def resolve_nickname(query: str, db: AsyncSession) -> dict | None:
+    """Resolve a nickname in the query to a search filter dict.
+
+    Returns one of:
+      - {"show_date": "YYYY-MM-DD"} for show-pinned nicknames
+      - {"tags": ["<tag>"]} for category nicknames (e.g., "Tweezerfest")
+      - None if no nickname matched
+
+    The route caller merges the returned dict directly into its filter set —
+    it does not need to know which kind of nickname matched.
+    """
+    nick = await _find_nickname(query, db)
+    if nick is None:
         return None
 
-    # Get the show date for filtering
+    if nick.tag:
+        logger.info("Nickname '%s' → category tag '%s'", nick.nickname, nick.tag)
+        return {"tags": [nick.tag]}
+
     if nick.show_id:
         from phishjams.models.shows import Show
 
-        show_result = await db.execute(select(Show.show_date).where(Show.id == nick.show_id))
-        show_date = show_result.scalar_one_or_none()
+        show_date = await db.scalar(select(Show.show_date).where(Show.id == nick.show_id))
         if show_date:
-            logger.info("Nickname '%s' resolved to show %s", query, show_date)
+            logger.info("Nickname '%s' → show %s", nick.nickname, show_date)
             return {"show_date": show_date.isoformat()}
 
     return None

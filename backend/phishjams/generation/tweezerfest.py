@@ -190,15 +190,48 @@ async def seed_nicknames(db: AsyncSession, shows: list[tuple[str, TweezerfestSho
     return inserted
 
 
+# Surface forms that all map to the Tweezerfest category. Stored as data
+# (one nickname_lookup row each) rather than parsed in the resolver, so the
+# resolver stays generic and any future category gets the same treatment.
+_TWEEZERFEST_ALIASES = ["Tweezerfest", "Tweezerfests", "Tweezer Fest", "Tweezer Fests"]
+
+
+async def _seed_category_nicknames(db: AsyncSession) -> int:
+    """Insert one row per Tweezerfest surface form. Returns count of new rows."""
+    inserted = 0
+    for alias in _TWEEZERFEST_ALIASES:
+        result = await db.execute(
+            text(
+                """
+                INSERT INTO nickname_lookup (id, nickname, tag, description, created_at)
+                VALUES (gen_random_uuid(), :nick, :tag,
+                        'Category — fans out to every show tagged Tweezerfest', NOW())
+                ON CONFLICT (nickname) DO UPDATE
+                    SET tag = EXCLUDED.tag,
+                        show_id = NULL,
+                        performance_id = NULL,
+                        description = EXCLUDED.description
+                RETURNING (xmax = 0) AS inserted
+                """
+            ),
+            {"nick": alias, "tag": TWEEZERFEST_TAG},
+        )
+        row = result.first()
+        if row and row[0]:
+            inserted += 1
+    return inserted
+
+
 async def backfill(db: AsyncSession) -> dict:
     """End-to-end Tweezerfest backfill. Returns a stats dict."""
     shows = await detect_tweezerfests(db)
     show_ids = [sid for sid, _ in shows]
     tagged = await apply_tags(db, show_ids)
     inserted = await seed_nicknames(db, shows)
+    category_inserted = await _seed_category_nicknames(db)
     await db.commit()
     return {
         "candidate_shows": len(shows),
         "documents_tagged": tagged,
-        "nicknames_inserted": inserted,
+        "nicknames_inserted": inserted + category_inserted,
     }

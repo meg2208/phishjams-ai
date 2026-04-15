@@ -12,7 +12,13 @@ bold()  { printf "\033[1m%s\033[0m\n" "$*"; }
 green() { printf "\033[32m%s\033[0m\n" "$*"; }
 red()   { printf "\033[31m%s\033[0m\n" "$*"; }
 
-# Fail loudly if Node is too old — CI uses Node 20 and lint/tsc/vitest will crash on older.
+# CI uses Node 20. Auto-load nvm and switch if available so pre-push hooks
+# (which run in a clean shell) don't fail on whatever the system Node is.
+if [ -s "${NVM_DIR:-$HOME/.nvm}/nvm.sh" ]; then
+  # shellcheck disable=SC1091
+  . "${NVM_DIR:-$HOME/.nvm}/nvm.sh"
+  nvm use 20 >/dev/null 2>&1 || true
+fi
 NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
 if [ "${NODE_MAJOR:-0}" -lt 20 ]; then
   red "Node >= 20 required (detected: $(node -v 2>/dev/null || echo none)). CI uses Node 20."

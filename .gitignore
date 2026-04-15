@@ -43,3 +43,5 @@ secrets/
 
 # uv
 uv.lock
+
+.claude/scheduled_tasks.lock

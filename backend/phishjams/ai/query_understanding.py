@@ -114,7 +114,8 @@ JAM_SUITES: dict[str, list[str]] = {
     "forbin > mockingbird": ["Colonel Forbin's Ascent", "Fly Famous Mockingbird"],
     "forbin mockingbird": ["Colonel Forbin's Ascent", "Fly Famous Mockingbird"],
     "curtain with": ["The Curtain", "The Curtain With"],
-    "tweezerfest": ["Tweezer", "Tweezer Reprise"],
+    # "Tweezerfest" is a show-level concept, not a song suite — handled by the
+    # nickname_lookup category-tag path, which fans out to all tagged shows.
     "cities combo": ["Cities", "Cities"],
     "mango song combo": ["The Mango Song", "The Mango Song"],
     "horse > silent": ["The Horse", "Silent in the Morning"],
