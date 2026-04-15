@@ -24,17 +24,74 @@ For each Tweezerfest show we:
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from sqlalchemy import text
 
 if TYPE_CHECKING:
+    import uuid
+
     from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
 TWEEZERFEST_TAG = "Tweezerfest"
+
+# ---------------------------------------------------------------------------
+# Ranking-signal augmentation
+# ---------------------------------------------------------------------------
+#
+# Once a show is tagged Tweezerfest it shows up in the *filter*, but every
+# tagged show ranks equally — a 1-mention curiosity ties with the 4-reviewer,
+# jamchart-labeled canonical Bomb Factory show. To bias retrieval rank toward
+# confident matches without adding category-aware machinery to the ranker, we
+# append a tier-keyed sentence to the show summary's body. Both retrieval
+# legs pick this up:
+#   - sparse (tsvector) sees the literal "Tweezerfest" more times,
+#   - dense (embedding) sees "definitive" / "widely regarded".
+#
+# The tier→phrase map is keyed by category so the next category we add
+# (Halloween costumes, etc.) drops in without restructuring.
+
+# Confidence tiers. Order matters for documentation only; logic is in `_tier`.
+TIER_DEFINITIVE = "definitive"
+TIER_WIDELY_CITED = "widely_cited"
+TIER_STRUCTURAL = "structural"
+
+_AUGMENT_PHRASES: dict[str, dict[str, str]] = {
+    TWEEZERFEST_TAG: {
+        TIER_DEFINITIVE: (
+            "Tweezerfest classification: Widely regarded as a definitive "
+            "Tweezerfest, cited as such in fan reviews and on the Phish.net jamcharts."
+        ),
+        TIER_WIDELY_CITED: (
+            "Tweezerfest classification: Considered a Tweezerfest by multiple reviewers."
+        ),
+        # Structural tier produces no augmentation — the show qualifies on
+        # song-count alone; we don't want to claim community endorsement that
+        # isn't there.
+        TIER_STRUCTURAL: "",
+    }
+}
+
+
+def _augment_marker(category: str) -> str:
+    """The line-prefix used to find prior augmentations for stripping."""
+    return f"{category} classification:"
+
+
+def _strip_pattern(category: str) -> re.Pattern[str]:
+    """Regex that matches a previously-applied augmentation block.
+
+    Anchored to a line beginning with the marker so it can't accidentally
+    devour body content that happens to contain the marker phrase mid-line.
+    Eats surrounding blank lines so re-application doesn't leave trailing
+    whitespace.
+    """
+    marker = re.escape(_augment_marker(category))
+    return re.compile(rf"\n*^{marker}[^\n]*\n*", re.MULTILINE)
 
 
 @dataclass
@@ -222,16 +279,110 @@ async def _seed_category_nicknames(db: AsyncSession) -> int:
     return inserted
 
 
+def _tier(show: TweezerfestShow) -> str:
+    """Classify a show into a confidence tier from its detection signals.
+
+    - Definitive: phish.net jamchart authoritatively labels it OR ≥3
+      independent reviewers call it a Tweezerfest. Either is a strong signal.
+    - Widely cited: ≥2 reviewers but not yet authoritative.
+    - Structural: qualifies only on song count (≥2 Tweezer perfs); no
+      community endorsement to claim.
+    """
+    if show.jamchart_marked or show.review_mentions >= 3:
+        return TIER_DEFINITIVE
+    if show.review_mentions >= 2:
+        return TIER_WIDELY_CITED
+    return TIER_STRUCTURAL
+
+
+def augment_body(body: str, phrase: str, category: str) -> str:
+    """Pure: strip any prior augmentation for `category`, append `phrase`.
+
+    Idempotent by construction:
+      - Empty `phrase` strips and returns (used when a tier downgrades).
+      - Non-empty `phrase` strips the prior block (if any), then appends —
+        so re-running with the same inputs is a no-op modulo whitespace.
+    """
+    stripped = _strip_pattern(category).sub("\n", body).rstrip()
+    if not phrase:
+        return stripped
+    return f"{stripped}\n\n{phrase}" if stripped else phrase
+
+
+async def apply_body_augmentation(
+    db: AsyncSession,
+    shows: list[tuple[str, TweezerfestShow]],
+    category: str = TWEEZERFEST_TAG,
+) -> list[uuid.UUID]:
+    """Update every Tweezerfest show's show-summary body with its tier phrase.
+
+    Returns the document_ids of rows that were actually changed, so the
+    caller can re-embed exactly those (and only those).
+    """
+    phrases = _AUGMENT_PHRASES[category]
+    touched: list[uuid.UUID] = []
+    for show_id, show in shows:
+        phrase = phrases[_tier(show)]
+        result = await db.execute(
+            text(
+                """
+                SELECT id, body FROM retrieval_documents
+                 WHERE show_id::text = :sid AND doc_type = 'show_summary'
+                """
+            ),
+            {"sid": show_id},
+        )
+        for doc_id, body in result.all():
+            new_body = augment_body(body, phrase, category)
+            if new_body == body:
+                continue
+            await db.execute(
+                text("UPDATE retrieval_documents SET body = :b WHERE id = :id"),
+                {"b": new_body, "id": doc_id},
+            )
+            touched.append(doc_id)
+    return touched
+
+
 async def backfill(db: AsyncSession) -> dict:
-    """End-to-end Tweezerfest backfill. Returns a stats dict."""
+    """End-to-end Tweezerfest backfill. Returns a stats dict.
+
+    Order matters:
+      1. Tag retrieval_documents (drives the filter).
+      2. Seed nicknames (drives query → filter resolution).
+      3. Augment show-summary bodies with tier phrases (drives ranking).
+      4. Re-embed the touched documents so dense retrieval reflects (3).
+
+    Step 4 hits OpenAI; if it fails the earlier steps are still committed
+    and the worst-case is stale embeddings on those specific docs (search
+    still works, just doesn't reflect the new ranking signal).
+    """
+    from phishjams.generation.embeddings import regenerate_embeddings_for
+
     shows = await detect_tweezerfests(db)
     show_ids = [sid for sid, _ in shows]
+
     tagged = await apply_tags(db, show_ids)
     inserted = await seed_nicknames(db, shows)
     category_inserted = await _seed_category_nicknames(db)
+    touched = await apply_body_augmentation(db, shows)
     await db.commit()
+
+    re_embedded = 0
+    if touched:
+        try:
+            re_embedded = await regenerate_embeddings_for(db, touched)
+        except Exception:
+            logger.exception(
+                "Re-embedding %d Tweezerfest docs failed — bodies updated, "
+                "embeddings stale; re-run backfill or the embed step to recover",
+                len(touched),
+            )
+
     return {
         "candidate_shows": len(shows),
         "documents_tagged": tagged,
         "nicknames_inserted": inserted + category_inserted,
+        "bodies_augmented": len(touched),
+        "documents_re_embedded": re_embedded,
     }

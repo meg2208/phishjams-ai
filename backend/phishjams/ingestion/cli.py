@@ -155,7 +155,9 @@ async def _run_backfill_tweezerfest() -> None:
             "Tweezerfest backfill: "
             f"{stats['candidate_shows']} shows, "
             f"{stats['documents_tagged']} docs tagged, "
-            f"{stats['nicknames_inserted']} new nicknames"
+            f"{stats['nicknames_inserted']} new nicknames, "
+            f"{stats['bodies_augmented']} bodies augmented, "
+            f"{stats['documents_re_embedded']} docs re-embedded"
         )
 
 

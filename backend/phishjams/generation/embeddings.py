@@ -1,9 +1,10 @@
 """Embedding generation using OpenAI text-embedding-3-small."""
 
 import logging
+import uuid
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from phishjams.config import settings
@@ -46,55 +47,39 @@ async def _call_openai_embeddings(client: httpx.AsyncClient, texts: list[str]) -
     raise RuntimeError(msg)
 
 
-async def generate_embeddings(db: AsyncSession) -> int:
-    """Generate embeddings for all retrieval documents that don't have one yet."""
-    # Find documents without embeddings
-    result = await db.execute(
-        select(RetrievalDocument.id, RetrievalDocument.title, RetrievalDocument.body)
-        .outerjoin(
-            DocumentEmbedding,
-            RetrievalDocument.id == DocumentEmbedding.document_id,
-        )
-        .where(DocumentEmbedding.id.is_(None))
-        .order_by(RetrievalDocument.id)
-    )
-    docs = list(result.all())
+async def _embed_and_store(db: AsyncSession, docs: list) -> int:
+    """Batch-embed `docs` (each with .id, .title, .body) and persist rows.
 
+    Caller is responsible for ensuring no DocumentEmbedding row already exists
+    for these document_ids (the unique constraint will reject duplicates).
+    """
     if not docs:
-        logger.info("All documents already have embeddings")
         return 0
 
     total = len(docs)
     count = 0
-    logger.info("Generating embeddings for %d documents", total)
-
-    # Process in batches with shared client
     async with httpx.AsyncClient(timeout=120.0) as client:
         for batch_start in range(0, total, BATCH_SIZE):
             batch = docs[batch_start : batch_start + BATCH_SIZE]
-
-            # Combine title + body for embedding
             texts = [f"{doc.title}\n{doc.body}" for doc in batch]
 
             try:
                 embeddings = await _call_openai_embeddings(client, texts)
             except Exception:
                 logger.exception(
-                    "Failed to generate embeddings for batch %d-%d",
-                    batch_start,
-                    batch_start + len(batch),
+                    "Failed to embed batch %d-%d", batch_start, batch_start + len(batch)
                 )
                 raise
 
-            # Store embeddings
             for doc, embedding in zip(batch, embeddings, strict=True):
-                emb = DocumentEmbedding(
-                    document_id=doc.id,
-                    embedding=embedding,
-                    model_name=MODEL,
-                    model_version="2024-01",
+                db.add(
+                    DocumentEmbedding(
+                        document_id=doc.id,
+                        embedding=embedding,
+                        model_name=MODEL,
+                        model_version="2024-01",
+                    )
                 )
-                db.add(emb)
                 count += 1
 
             await db.commit()
@@ -105,6 +90,48 @@ async def generate_embeddings(db: AsyncSession) -> int:
                 batch_start,
                 batch_start + len(batch),
             )
+    return count
 
+
+async def generate_embeddings(db: AsyncSession) -> int:
+    """Generate embeddings for all retrieval documents that don't have one yet."""
+    result = await db.execute(
+        select(RetrievalDocument.id, RetrievalDocument.title, RetrievalDocument.body)
+        .outerjoin(
+            DocumentEmbedding,
+            RetrievalDocument.id == DocumentEmbedding.document_id,
+        )
+        .where(DocumentEmbedding.id.is_(None))
+        .order_by(RetrievalDocument.id)
+    )
+    docs = list(result.all())
+    if not docs:
+        logger.info("All documents already have embeddings")
+        return 0
+    logger.info("Generating embeddings for %d documents", len(docs))
+    count = await _embed_and_store(db, docs)
     logger.info("Embedding generation complete: %d embeddings created", count)
     return count
+
+
+async def regenerate_embeddings_for(db: AsyncSession, document_ids: list[uuid.UUID]) -> int:
+    """Re-embed specific documents.
+
+    Used after a downstream process mutates document bodies (e.g., the
+    Tweezerfest backfill appends ranking-signal phrases to show summaries) and
+    needs the dense index to reflect the new content. Atomic from the caller's
+    view: deletes existing rows, re-fetches the (now-mutated) body, embeds.
+    """
+    if not document_ids:
+        return 0
+    await db.execute(
+        delete(DocumentEmbedding).where(DocumentEmbedding.document_id.in_(document_ids))
+    )
+    result = await db.execute(
+        select(RetrievalDocument.id, RetrievalDocument.title, RetrievalDocument.body)
+        .where(RetrievalDocument.id.in_(document_ids))
+        .order_by(RetrievalDocument.id)
+    )
+    docs = list(result.all())
+    logger.info("Re-embedding %d documents", len(docs))
+    return await _embed_and_store(db, docs)
