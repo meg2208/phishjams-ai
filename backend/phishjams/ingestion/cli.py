@@ -139,6 +139,26 @@ def validate() -> None:
     asyncio.run(_run_validation())
 
 
+@app.command(name="backfill-tweezerfest")
+def backfill_tweezerfest() -> None:
+    """Tag every Tweezerfest show and seed nickname_lookup. Idempotent."""
+    asyncio.run(_run_backfill_tweezerfest())
+
+
+async def _run_backfill_tweezerfest() -> None:
+    from phishjams.db.session import async_session
+    from phishjams.generation.tweezerfest import backfill
+
+    async with async_session() as db:
+        stats = await backfill(db)
+        typer.echo(
+            "Tweezerfest backfill: "
+            f"{stats['candidate_shows']} shows, "
+            f"{stats['documents_tagged']} docs tagged, "
+            f"{stats['nicknames_inserted']} new nicknames"
+        )
+
+
 async def _run_validation() -> None:
     """Run all validation rules."""
     from phishjams.db.session import async_session

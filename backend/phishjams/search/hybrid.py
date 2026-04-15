@@ -139,8 +139,9 @@ def _build_filter_sql(filters: dict) -> tuple[str, dict]:
         clauses.append("rd.rating >= :min_rating")
         params["min_rating"] = filters["min_rating"]
     if filters.get("tags"):
+        # asyncpg wants a Python list for text[] params, not a "{a,b}" literal.
         clauses.append("rd.tags && cast(:filter_tags as text[])")
-        params["filter_tags"] = "{" + ",".join(filters["tags"]) + "}"
+        params["filter_tags"] = list(filters["tags"])
     if filters.get("doc_type"):
         clauses.append("rd.doc_type = :doc_type")
         params["doc_type"] = filters["doc_type"]

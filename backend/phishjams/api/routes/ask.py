@@ -105,6 +105,21 @@ async def ask(
     if nickname_filters:
         merged_filters.update(nickname_filters)
 
+    # 2b. "Tweezerfest" is one-to-many (many shows qualify), so the nickname
+    #     system can't anchor it. Route tweezerfest queries through the tag
+    #     filter so every qualifying show surfaces. The query_understanding
+    #     JAM_SUITES entry would otherwise pin the search to Tweezer perfs
+    #     only — strip that narrowing when the tag filter takes over.
+    is_tweezerfest_query = bool(
+        re.search(r"\btweezer\s*fests?\b", body.question, flags=re.IGNORECASE)
+    )
+    if is_tweezerfest_query:
+        existing = list(merged_filters.get("tags") or [])
+        if "Tweezerfest" not in existing:
+            existing.append("Tweezerfest")
+        merged_filters["tags"] = existing
+        merged_filters.pop("song", None)
+
     # 3. Resolve aliases and build search query
     resolved = await resolve_aliases(body.question, db)
 
@@ -122,11 +137,16 @@ async def ask(
     logger.info("Search query: '%s' (vibe=%s)", search_query, parsed.is_vibe_query)
 
     # 4. Search — this ALWAYS runs
+    # "List all tweezerfests" needs more than 10 results to actually be a list.
+    wants_full_listing = is_tweezerfest_query and bool(
+        re.search(r"\b(all|list|every|each)\b", body.question, flags=re.IGNORECASE)
+    )
+    search_limit = 50 if wants_full_listing else 10
     results = await hybrid_search(
         db=db,
         query=search_query,
         filters=merged_filters,
-        limit=10,
+        limit=search_limit,
     )
 
     # 4. Fetch full document bodies for the LLM context
