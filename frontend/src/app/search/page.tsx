@@ -165,10 +165,13 @@ function SearchContent() {
   );
 }
 
-export default function SearchPage() {
+function HeaderSearchBar() {
   const searchParams = useSearchParams();
   const query = searchParams.get("q") || "";
+  return <SearchBar initialQuery={query} size="small" />;
+}
 
+export default function SearchPage() {
   return (
     <div className="min-h-screen flex flex-col">
       <header className="border-b border-gray-800 px-4 py-3">
@@ -176,7 +179,9 @@ export default function SearchPage() {
           <Link href="/" className="text-xl font-bold text-blue-400 shrink-0">
             Phish Jams AI
           </Link>
-          <SearchBar initialQuery={query} size="small" />
+          <Suspense fallback={<div className="flex-1" />}>
+            <HeaderSearchBar />
+          </Suspense>
         </div>
       </header>
 
