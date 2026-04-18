@@ -41,7 +41,4 @@ secrets/
 # Database backups
 *.sql.gz
 
-# uv
-uv.lock
-
 .claude/scheduled_tasks.lock
