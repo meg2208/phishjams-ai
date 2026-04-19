@@ -20,6 +20,7 @@ This project follows an agile development process with defined roles:
 | Tech Lead | `tech-lead.md` | Architecture, tech design, task breakdown |
 | Engineer | `engineer.md` | Implementation, testing, code quality |
 | QA Engineer | `qa.md` | Test planning, bug reporting, quality |
+| AI / LLM Expert | `ai-expert.md` | Agentic design, retrieval strategy, prompt engineering, AI quality |
 | Security & Privacy | `security.md` | Security review, data rights, ToS compliance |
 | Customer / Beta Tester | `customer.md` | User feedback, realistic testing, voice of the fan |
 
