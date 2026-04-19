@@ -1,13 +1,23 @@
-"""Grounded answer generation using Claude Sonnet.
+"""Grounded answer generation.
 
-Takes search results as context and generates a natural language answer
-with citations referencing specific shows and performances.
+Takes search results as context and generates a natural language answer with
+citations referencing specific shows and performances.
+
+Multi-provider: dispatches on the model prefix of ``settings.answer_model``.
+- ``gpt-*``    → OpenAI ``/v1/chat/completions``
+- ``claude-*`` → Anthropic ``/v1/messages``
+
+Claude Haiku 4.5 remains as a cross-provider fallback so an OpenAI outage
+still yields an answer.
 """
 
+import asyncio
 import logging
+import re
 
 import httpx
 
+from phishjams.api.timing import phase
 from phishjams.config import settings
 
 logger = logging.getLogger(__name__)
@@ -43,19 +53,91 @@ STRICT RULES:
    helps the user explore further. Don't ignore good sources.
 10. Keep answers concise but thorough — aim for 3-5 paragraphs."""
 
+_FALLBACK_MODEL = "claude-haiku-4-5-20251001"
+
+# Allowlist of user-selectable answer models. Kept small so UI remains simple
+# and we don't expose expensive tiers. Must match the frontend ModelSelector.
+ALLOWED_MODELS: dict[str, str] = {
+    "gpt-5.4-mini": "GPT-5.4 mini",
+    "claude-haiku-4-5-20251001": "Claude Haiku 4.5",
+    "claude-sonnet-4-20250514": "Claude Sonnet 4",
+    "claude-opus-4-7": "Claude Opus 4.7",
+}
+
+
+def _is_openai(model: str) -> bool:
+    return model.startswith("gpt-")
+
+
+def _build_request(model: str, user_message: str) -> tuple[str, dict, dict]:
+    """Return (url, headers, payload) for the given model's provider."""
+    if _is_openai(model):
+        return (
+            "https://api.openai.com/v1/chat/completions",
+            {
+                "Authorization": f"Bearer {settings.openai_api_key}",
+                "Content-Type": "application/json",
+            },
+            {
+                "model": model,
+                "max_completion_tokens": 4096,
+                "messages": [
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": user_message},
+                ],
+            },
+        )
+
+    # Anthropic
+    payload: dict = {
+        "model": model,
+        "max_tokens": 4096,
+        "system": SYSTEM_PROMPT,
+        "messages": [{"role": "user", "content": user_message}],
+    }
+    # claude-opus-4-7 rejects the temperature parameter.
+    if model != "claude-opus-4-7":
+        payload["temperature"] = 0.3
+    return (
+        "https://api.anthropic.com/v1/messages",
+        {
+            "x-api-key": settings.anthropic_api_key,
+            "anthropic-version": "2023-06-01",
+            "Content-Type": "application/json",
+        },
+        payload,
+    )
+
+
+def _parse_response(model: str, data: dict) -> tuple[str, int | None, int | None]:
+    """Return (text, input_tokens, output_tokens) from a provider response."""
+    if _is_openai(model):
+        text = data["choices"][0]["message"]["content"]
+        usage = data.get("usage", {})
+        return text, usage.get("prompt_tokens"), usage.get("completion_tokens")
+
+    # Anthropic
+    text = data["content"][0]["text"]
+    usage = data.get("usage", {})
+    return text, usage.get("input_tokens"), usage.get("output_tokens")
+
 
 async def generate_answer(
     question: str,
     search_results: list[dict],
+    model: str | None = None,
 ) -> dict:
-    """Generate a grounded answer using Claude Sonnet.
+    """Generate a grounded answer using the configured (or overridden) model.
 
     Args:
-        question: The user's question
+        question: The user's question.
         search_results: Top search results with title, body, etc.
+        model: Optional override. Must be in ``ALLOWED_MODELS`` if provided;
+            validation happens at the API boundary. Falls back to
+            ``settings.answer_model`` when ``None``.
 
     Returns:
-        Dict with 'answer', 'citations', and 'metadata'
+        Dict with 'answer', 'citations', and 'metadata'.
     """
     if not search_results:
         return {
@@ -87,62 +169,57 @@ async def generate_answer(
     context = "\n\n".join(context_parts)
     user_message = f"Question: {question}\n\nContext:\n{context}"
 
-    # Call Claude with retry and model fallback
-    import asyncio
+    # Primary model first, then the cross-provider fallback.
+    primary = model or settings.answer_model
+    models = [primary]
+    if primary != _FALLBACK_MODEL:
+        models.append(_FALLBACK_MODEL)
 
-    # Try primary model first, fall back to Haiku if overloaded
-    models = [settings.claude_model, "claude-haiku-4-5-20251001"]
-    data = None
-    used_model = None
+    answer_text: str | None = None
+    used_model: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
 
     async with httpx.AsyncClient(timeout=60.0) as client:
         for model in models:
+            url, headers, payload = _build_request(model, user_message)
             for attempt in range(2):
-                response = await client.post(
-                    "https://api.anthropic.com/v1/messages",
-                    headers={
-                        "x-api-key": settings.anthropic_api_key,
-                        "anthropic-version": "2023-06-01",
-                        "Content-Type": "application/json",
-                    },
-                    json={
-                        "model": model,
-                        "max_tokens": 1024,
-                        "temperature": 0.3,
-                        "system": SYSTEM_PROMPT,
-                        "messages": [{"role": "user", "content": user_message}],
-                    },
-                )
+                with phase(f"answer_call[{model}]"):
+                    response = await client.post(url, headers=headers, json=payload)
                 if response.status_code in (429, 529, 500, 502, 503):
                     wait = 2 ** (attempt + 1)
                     logger.warning(
-                        "Claude API %d for %s, retrying in %ds",
+                        "Answer API %d for %s, retrying in %ds",
                         response.status_code,
                         model,
                         wait,
                     )
                     await asyncio.sleep(wait)
                     continue
+                if response.status_code >= 400:
+                    logger.error(
+                        "Answer API %d for %s: %s",
+                        response.status_code,
+                        model,
+                        response.text[:500],
+                    )
                 response.raise_for_status()
                 data = response.json()
+                answer_text, input_tokens, output_tokens = _parse_response(model, data)
                 used_model = model
                 break
-            if data:
+            if answer_text is not None:
                 break
             logger.warning("Model %s unavailable, trying fallback", model)
 
-    if data is None:
+    if answer_text is None:
         return {
             "answer": "The AI service is temporarily unavailable. Please try again.",
             "citations": citations,
             "metadata": {"error": "max_retries_exceeded"},
         }
 
-    answer_text = data["content"][0]["text"]
-
     # Strip any HTML tags from LLM output (XSS prevention)
-    import re
-
     answer_text = re.sub(r"<[^>]+>", "", answer_text)
 
     return {
@@ -151,7 +228,7 @@ async def generate_answer(
         "metadata": {
             "candidates_used": len(search_results),
             "model": used_model,
-            "input_tokens": data.get("usage", {}).get("input_tokens"),
-            "output_tokens": data.get("usage", {}).get("output_tokens"),
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
         },
     }

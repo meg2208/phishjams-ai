@@ -1,4 +1,5 @@
 import SearchBar from "@/components/search-bar";
+import HomepageModelSelector from "@/components/homepage-model-selector";
 
 const EXAMPLE_QUERIES = [
   "best Ghost 1997",
@@ -35,6 +36,10 @@ export default function HomePage() {
             {q}
           </a>
         ))}
+      </div>
+
+      <div className="mt-8">
+        <HomepageModelSelector />
       </div>
     </main>
   );

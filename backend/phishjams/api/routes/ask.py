@@ -8,14 +8,15 @@ If the LLM is unavailable, results still return with answer=null.
 import logging
 import re
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from phishjams.ai.answer import generate_answer
+from phishjams.ai.answer import ALLOWED_MODELS, generate_answer
 from phishjams.ai.query_understanding import parse_query
 from phishjams.api.middleware.rate_limit import limiter
+from phishjams.api.timing import phase
 from phishjams.db.session import get_db
 from phishjams.search.hybrid import hybrid_search, resolve_aliases, resolve_nickname
 
@@ -45,6 +46,7 @@ class AskRequest(BaseModel):
 
     question: str = Field(..., max_length=1000)
     filters: dict = Field(default_factory=dict)
+    model: str | None = None  # Optional override; validated against ALLOWED_MODELS.
 
 
 class SearchResultItem(BaseModel):
@@ -96,6 +98,13 @@ async def ask(
     db: AsyncSession = Depends(get_db),  # noqa: B008
 ) -> AskResponse:
     """Unified search + AI answer. Always returns results. Answer may be null on LLM failure."""
+    # Validate optional model override.
+    if body.model is not None and body.model not in ALLOWED_MODELS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported model '{body.model}'. Allowed: {sorted(ALLOWED_MODELS)}",
+        )
+
     # Basic prompt injection filter — strip common injection patterns
     sanitized_q = re.sub(
         r"(ignore\s+(all\s+)?(previous\s+)?instructions|"
@@ -109,23 +118,26 @@ async def ask(
         sanitized_q = body.question  # fallback if everything was stripped
 
     # 1. Parse query and build filters
-    parsed = parse_query(body.question)
-    auto_filters = parsed.to_filters()
-    merged_filters = {**auto_filters, **body.filters}
+    with phase("parse_query"):
+        parsed = parse_query(body.question)
+        auto_filters = parsed.to_filters()
+        merged_filters = {**auto_filters, **body.filters}
 
     # 2. Resolve nicknames. The resolver returns whichever filter applies —
     #    {"show_date": ...} for show-pinned nicknames, {"tags": [...]} for
     #    category nicknames like "Tweezerfest". Category matches override any
     #    song-narrowing filter (e.g., from JAM_SUITES) so the whole show
     #    surfaces, not just one song's performances within it.
-    nickname_filters = await resolve_nickname(body.question, db)
-    if nickname_filters:
-        merged_filters.update(nickname_filters)
-        if "tags" in nickname_filters:
-            merged_filters.pop("song", None)
+    with phase("resolve_nickname"):
+        nickname_filters = await resolve_nickname(body.question, db)
+        if nickname_filters:
+            merged_filters.update(nickname_filters)
+            if "tags" in nickname_filters:
+                merged_filters.pop("song", None)
 
     # 3. Resolve aliases and build search query
-    resolved = await resolve_aliases(body.question, db)
+    with phase("resolve_aliases"):
+        resolved = await resolve_aliases(body.question, db)
 
     # 4. Build the best search query
     if parsed.is_vibe_query:
@@ -139,22 +151,24 @@ async def ask(
     logger.info("Search query: '%s' (vibe=%s)", search_query, parsed.is_vibe_query)
 
     # 4. Search — this ALWAYS runs
-    results = await hybrid_search(
-        db=db,
-        query=search_query,
-        filters=merged_filters,
-        limit=_result_limit(body.question, merged_filters),
-    )
+    with phase("hybrid_search"):
+        results = await hybrid_search(
+            db=db,
+            query=search_query,
+            filters=merged_filters,
+            limit=_result_limit(body.question, merged_filters),
+        )
 
     # 4. Fetch full document bodies for the LLM context
-    full_results = []
-    for r in results:
-        doc_result = await db.execute(
-            sql_text("SELECT body FROM retrieval_documents WHERE id::text = :doc_id"),
-            {"doc_id": r["id"]},
-        )
-        doc_body = doc_result.scalar_one_or_none()
-        full_results.append({**r, "body": doc_body or r["snippet"]})
+    with phase("rehydrate_bodies"):
+        full_results = []
+        for r in results:
+            doc_result = await db.execute(
+                sql_text("SELECT body FROM retrieval_documents WHERE id::text = :doc_id"),
+                {"doc_id": r["id"]},
+            )
+            doc_body = doc_result.scalar_one_or_none()
+            full_results.append({**r, "body": doc_body or r["snippet"]})
 
     # 5. Generate AI answer — if this fails, we still return results
     answer_text = None
@@ -162,10 +176,12 @@ async def ask(
     metadata: dict = {}
 
     try:
-        answer_data = await generate_answer(
-            question=sanitized_q,
-            search_results=full_results,
-        )
+        with phase("generate_answer"):
+            answer_data = await generate_answer(
+                question=sanitized_q,
+                search_results=full_results,
+                model=body.model,
+            )
         answer_text = answer_data["answer"]
         citations = answer_data["citations"]
         metadata = answer_data["metadata"]

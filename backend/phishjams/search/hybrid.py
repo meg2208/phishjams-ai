@@ -6,6 +6,7 @@ import httpx
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from phishjams.api.timing import phase
 from phishjams.config import settings
 from phishjams.models.songs import SongAlias
 
@@ -227,32 +228,37 @@ async def hybrid_search(
     where_clause, filter_params = _build_filter_sql(filters)
 
     # Step 3: Dense search (vector similarity)
-    query_embedding = await _embed_query(resolved_query)
+    with phase("embed_query"):
+        query_embedding = await _embed_query(resolved_query)
     vec_literal = "[" + ",".join(str(x) for x in query_embedding) + "]"
 
-    dense_sql = text(f"""
-        SELECT rd.id::text
-        FROM document_embeddings de
-        JOIN retrieval_documents rd ON rd.id = de.document_id
-        WHERE {where_clause}
-        ORDER BY de.embedding <=> cast(:query_vec as vector)
-        LIMIT 50
-    """)
-    dense_result = await db.execute(dense_sql, {**filter_params, "query_vec": vec_literal})
-    dense_ids = [row[0] for row in dense_result.all()]
+    with phase("dense_sql"):
+        dense_sql = text(f"""
+            SELECT rd.id::text
+            FROM document_embeddings de
+            JOIN retrieval_documents rd ON rd.id = de.document_id
+            WHERE {where_clause}
+            ORDER BY de.embedding <=> cast(:query_vec as vector)
+            LIMIT 50
+        """)
+        dense_result = await db.execute(dense_sql, {**filter_params, "query_vec": vec_literal})
+        dense_ids = [row[0] for row in dense_result.all()]
 
     # Step 4: Sparse search (tsvector full-text)
-    sparse_sql = text(f"""
-        SELECT rd.id::text,
-               ts_rank(rd.search_vector, plainto_tsquery('english', :search_query)) as rank
-        FROM retrieval_documents rd
-        WHERE rd.search_vector @@ plainto_tsquery('english', :search_query)
-          AND {where_clause}
-        ORDER BY rank DESC
-        LIMIT 50
-    """)
-    sparse_result = await db.execute(sparse_sql, {**filter_params, "search_query": resolved_query})
-    sparse_ids = [row[0] for row in sparse_result.all()]
+    with phase("sparse_sql"):
+        sparse_sql = text(f"""
+            SELECT rd.id::text,
+                   ts_rank(rd.search_vector, plainto_tsquery('english', :search_query)) as rank
+            FROM retrieval_documents rd
+            WHERE rd.search_vector @@ plainto_tsquery('english', :search_query)
+              AND {where_clause}
+            ORDER BY rank DESC
+            LIMIT 50
+        """)
+        sparse_result = await db.execute(
+            sparse_sql, {**filter_params, "search_query": resolved_query}
+        )
+        sparse_ids = [row[0] for row in sparse_result.all()]
 
     # Step 5: RRF fusion
     fused_ids = _reciprocal_rank_fusion(dense_ids, sparse_ids)
@@ -265,35 +271,36 @@ async def hybrid_search(
     if not candidate_ids:
         return []
 
-    placeholders_c = ",".join(f":cid_{i}" for i in range(len(candidate_ids)))
-    candidate_sql = text(f"""
-        SELECT rd.id::text, rd.doc_type, rd.title, rd.body, rd.show_date::text,
-               rd.song_name, rd.venue_name, rd.year, rd.era, rd.is_jamchart,
-               rd.duration, rd.tags, rd.has_recording, rd.rating
-        FROM retrieval_documents rd
-        WHERE rd.id::text IN ({placeholders_c})
-    """)
-    cid_params = {f"cid_{i}": doc_id for i, doc_id in enumerate(candidate_ids)}
-    candidate_result = await db.execute(candidate_sql, cid_params)
-    candidates_by_id = {}
-    for row in candidate_result.all():
-        candidates_by_id[row[0]] = {
-            "id": row[0],
-            "doc_type": row[1],
-            "title": row[2],
-            "body": row[3],
-            "snippet": row[3][:300] if row[3] else "",
-            "show_date": row[4],
-            "song_name": row[5],
-            "venue": row[6],
-            "year": row[7],
-            "era": row[8],
-            "is_jamchart": row[9],
-            "duration": row[10],
-            "tags": row[11],
-            "has_recording": row[12],
-            "rating": row[13],
-        }
+    with phase("fetch_candidates"):
+        placeholders_c = ",".join(f":cid_{i}" for i in range(len(candidate_ids)))
+        candidate_sql = text(f"""
+            SELECT rd.id::text, rd.doc_type, rd.title, rd.body, rd.show_date::text,
+                   rd.song_name, rd.venue_name, rd.year, rd.era, rd.is_jamchart,
+                   rd.duration, rd.tags, rd.has_recording, rd.rating
+            FROM retrieval_documents rd
+            WHERE rd.id::text IN ({placeholders_c})
+        """)
+        cid_params = {f"cid_{i}": doc_id for i, doc_id in enumerate(candidate_ids)}
+        candidate_result = await db.execute(candidate_sql, cid_params)
+        candidates_by_id = {}
+        for row in candidate_result.all():
+            candidates_by_id[row[0]] = {
+                "id": row[0],
+                "doc_type": row[1],
+                "title": row[2],
+                "body": row[3],
+                "snippet": row[3][:300] if row[3] else "",
+                "show_date": row[4],
+                "song_name": row[5],
+                "venue": row[6],
+                "year": row[7],
+                "era": row[8],
+                "is_jamchart": row[9],
+                "duration": row[10],
+                "tags": row[11],
+                "has_recording": row[12],
+                "rating": row[13],
+            }
 
     # Preserve RRF order for candidates
     candidates = [candidates_by_id[cid] for cid in candidate_ids if cid in candidates_by_id]
@@ -301,7 +308,8 @@ async def hybrid_search(
     # Step 7: Cohere reranking (if available)
     from phishjams.search.reranker import rerank_results
 
-    reranked = await rerank_results(query=resolved_query, results=candidates, top_n=limit)
+    with phase("rerank"):
+        reranked = await rerank_results(query=resolved_query, results=candidates, top_n=limit)
 
     # Apply offset/limit
     results = reranked[offset : offset + limit]

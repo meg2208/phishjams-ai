@@ -18,7 +18,8 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
 
     # Model configuration
-    claude_model: str = "claude-sonnet-4-20250514"
+    # answer_model is provider-agnostic: "gpt-*" → OpenAI, "claude-*" → Anthropic.
+    answer_model: str = "gpt-5.4-mini"
     cohere_model: str = "rerank-v3.5"
     embedding_model: str = "text-embedding-3-small"
 

@@ -40,12 +40,19 @@ export interface UnifiedResponse {
  * Single unified API call that returns both search results AND AI answer.
  * Citations are guaranteed to reference the returned results.
  * If the LLM is unavailable, results still come back with answer=null.
+ *
+ * Pass `model` to override the server default (must be one the server allows).
  */
-export async function askAndSearch(question: string): Promise<UnifiedResponse> {
+export async function askAndSearch(
+  question: string,
+  model?: string,
+): Promise<UnifiedResponse> {
+  const body: Record<string, unknown> = { question };
+  if (model) body.model = model;
   const res = await fetch(`${API_URL}/api/ask`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question }),
+    body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error(`Search failed: ${res.status}`);
   return res.json();

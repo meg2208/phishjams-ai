@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { useEffect, useState, Suspense } from "react";
 import SearchBar from "@/components/search-bar";
 import AIAnswer from "@/components/ai-answer";
+import ModelSelector, { loadSelectedModel } from "@/components/model-selector";
 import ResultCard from "@/components/result-card";
 import {
   askAndSearch,
@@ -16,10 +17,13 @@ function SearchContent() {
   const searchParams = useSearchParams();
   const query = searchParams.get("q") || "";
   const similarId = searchParams.get("similar") || "";
+  // Refresh nonce set by SearchBar when the user re-submits the same query.
+  const refreshNonce = searchParams.get("r") || "";
 
   const [data, setData] = useState<UnifiedResponse | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [model, setModel] = useState<string>(loadSelectedModel());
 
   useEffect(() => {
     if (!query && !similarId) return;
@@ -47,7 +51,7 @@ function SearchContent() {
           setIsLoading(false);
         });
     } else {
-      askAndSearch(query)
+      askAndSearch(query, model)
         .then((response) => {
           setData(response);
           setIsLoading(false);
@@ -57,7 +61,10 @@ function SearchContent() {
           setIsLoading(false);
         });
     }
-  }, [query, similarId]);
+    // Model changes apply to the *next* explicit search, not this fetch —
+    // we omit it from deps on purpose.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, similarId, refreshNonce]);
 
   if (!query && !similarId) {
     return (
@@ -69,6 +76,11 @@ function SearchContent() {
 
   return (
     <div className="space-y-6">
+      {/* Model selector — persists to localStorage, applies to next search */}
+      <div className="flex justify-end">
+        <ModelSelector value={model} onChange={setModel} />
+      </div>
+
       {/* "More Like This" header when in similarity mode */}
       {similarId && data && (() => {
         // Extract vibe tags from the source title's matching results
