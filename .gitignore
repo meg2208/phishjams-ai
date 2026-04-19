@@ -42,3 +42,4 @@ secrets/
 *.sql.gz
 
 .claude/scheduled_tasks.lock
+.gstack/
