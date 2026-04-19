@@ -1,6 +1,6 @@
 "use client";
 
-import DOMPurify from "dompurify";
+import ReactMarkdown from "react-markdown";
 
 interface AIAnswerData {
   answer: string;
@@ -27,17 +27,15 @@ export default function AIAnswer({
     );
   }
 
-  // If LLM failed, don't show the answer section at all — results are still below
   if (hasError || !data || !data.answer) return null;
 
-  // Replace citation markers [1], [2] etc with clickable links that scroll to results
-  const formattedAnswer = data.answer.replace(
+  // Rewrite citation markers [1] → [1](#result-1) so react-markdown
+  // renders them as links via the standard markdown pipeline.
+  const citationIndices = new Set(data.citations.map((c) => c.index));
+  const answerWithCitationLinks = data.answer.replace(
     /\[(\d+)\]/g,
-    (_match, num) => {
-      const citation = data.citations.find((c) => c.index === parseInt(num));
-      if (!citation) return `[${num}]`;
-      return `<a href="#result-${num}" class="inline-flex items-center justify-center w-5 h-5 text-xs bg-blue-600/30 text-blue-300 rounded-full hover:bg-blue-600/50 transition-colors no-underline">${num}</a>`;
-    }
+    (match, num) =>
+      citationIndices.has(parseInt(num)) ? `[${num}](#result-${num})` : match,
   );
 
   return (
@@ -46,24 +44,69 @@ export default function AIAnswer({
         <div className="w-2 h-2 bg-blue-500 rounded-full"></div>
         <span className="text-sm font-medium text-gray-400">AI Answer</span>
       </div>
-      <div
-        className="text-gray-200 leading-relaxed prose prose-invert prose-sm max-w-none
-          [&_strong]:text-gray-100 [&_p]:mb-3 [&_a]:no-underline"
-        dangerouslySetInnerHTML={{
-          __html: DOMPurify.sanitize(formatMarkdown(formattedAnswer), {
-            ALLOWED_TAGS: ["p", "strong", "br", "a"],
-            ALLOWED_ATTR: ["href", "class"],
-          }),
-        }}
-      />
+      <div className="text-gray-200 leading-relaxed">
+        <ReactMarkdown
+          components={{
+            h1: ({ children }) => (
+              <h3 className="text-lg font-semibold text-gray-100 mt-4 mb-2 first:mt-0">
+                {children}
+              </h3>
+            ),
+            h2: ({ children }) => (
+              <h4 className="text-base font-semibold text-gray-100 mt-4 mb-2 first:mt-0">
+                {children}
+              </h4>
+            ),
+            h3: ({ children }) => (
+              <h5 className="text-sm font-semibold text-gray-100 mt-3 mb-2 first:mt-0">
+                {children}
+              </h5>
+            ),
+            p: ({ children }) => <p className="mb-3 last:mb-0">{children}</p>,
+            ul: ({ children }) => (
+              <ul className="list-disc list-outside ml-5 mb-3 space-y-1">{children}</ul>
+            ),
+            ol: ({ children }) => (
+              <ol className="list-decimal list-outside ml-5 mb-3 space-y-1">{children}</ol>
+            ),
+            li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+            strong: ({ children }) => (
+              <strong className="font-semibold text-gray-100">{children}</strong>
+            ),
+            em: ({ children }) => <em className="italic">{children}</em>,
+            code: ({ children }) => (
+              <code className="px-1 py-0.5 rounded bg-gray-800 text-gray-200 text-xs font-mono">
+                {children}
+              </code>
+            ),
+            a: ({ href, children }) => {
+              // Citation links render as pill badges; external links stay as anchors.
+              if (href?.startsWith("#result-")) {
+                return (
+                  <a
+                    href={href}
+                    className="inline-flex items-center justify-center w-5 h-5 text-xs bg-blue-600/30 text-blue-300 rounded-full hover:bg-blue-600/50 transition-colors no-underline align-baseline"
+                  >
+                    {children}
+                  </a>
+                );
+              }
+              return (
+                <a href={href} className="text-blue-400 hover:text-blue-300 underline">
+                  {children}
+                </a>
+              );
+            },
+            blockquote: ({ children }) => (
+              <blockquote className="border-l-2 border-gray-600 pl-3 italic text-gray-300 my-3">
+                {children}
+              </blockquote>
+            ),
+          }}
+        >
+          {answerWithCitationLinks}
+        </ReactMarkdown>
+      </div>
     </div>
   );
-}
-
-function formatMarkdown(text: string): string {
-  const html = text
-    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-    .replace(/\n\n/g, "</p><p>")
-    .replace(/\n/g, "<br/>");
-  return `<p>${html}</p>`;
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 
 export default function SearchBar({
@@ -12,11 +12,39 @@ export default function SearchBar({
 }) {
   const [query, setQuery] = useState(initialQuery);
   const router = useRouter();
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Auto-grow the textarea so long queries wrap instead of getting cut off.
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [query]);
+
+  const submit = () => {
+    const q = query.trim();
+    if (!q) return;
+    // If the user re-submits the same query that's already in the URL, append a
+    // nonce so the effect deps change and the results refetch. Keeps URLs clean
+    // for fresh searches.
+    const currentQ = new URL(window.location.href).searchParams.get("q");
+    const url =
+      currentQ === q
+        ? `/search?q=${encodeURIComponent(q)}&r=${Date.now()}`
+        : `/search?q=${encodeURIComponent(q)}`;
+    router.push(url);
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (query.trim()) {
-      router.push(`/search?q=${encodeURIComponent(query.trim())}`);
+    submit();
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      submit();
     }
   };
 
@@ -25,13 +53,15 @@ export default function SearchBar({
   return (
     <form onSubmit={handleSubmit} className="w-full max-w-2xl mx-auto">
       <div className="relative">
-        <input
-          type="text"
+        <textarea
+          ref={textareaRef}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder='Try: "best Ghost 1997" or "dark ambient jams"'
-          className={`w-full bg-gray-900 border border-gray-700 rounded-xl text-gray-100 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent ${
-            isLarge ? "px-6 py-4 text-lg" : "px-4 py-3 text-base"
+          onKeyDown={handleKeyDown}
+          placeholder='Try "best Ghost 1997"'
+          rows={1}
+          className={`w-full bg-gray-900 border border-gray-700 rounded-xl text-gray-100 placeholder-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent resize-none overflow-hidden leading-snug ${
+            isLarge ? "pl-6 pr-28 py-4 text-lg" : "pl-4 pr-20 py-3 text-base"
           }`}
         />
         <button
