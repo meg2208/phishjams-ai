@@ -239,11 +239,20 @@ async def generate_answer(
                         model,
                         response.text[:500],
                     )
-                response.raise_for_status()
-                data = response.json()
-                answer_text, input_tokens, output_tokens = _parse_response(model, data)
-                used_model = model
-                break
+                # Non-retryable failures (4xx, or unparseable success responses
+                # like Gemini's safety-filter case) break the attempt loop so
+                # the outer model loop falls through to the cross-provider
+                # fallback. Without this, exceptions escape both loops and the
+                # route returns ai_unavailable without ever trying Haiku.
+                try:
+                    response.raise_for_status()
+                    data = response.json()
+                    answer_text, input_tokens, output_tokens = _parse_response(model, data)
+                    used_model = model
+                    break
+                except (httpx.HTTPStatusError, ValueError) as exc:
+                    logger.warning("Model %s failed non-retryably: %s", model, exc)
+                    break
             if answer_text is not None:
                 break
             logger.warning("Model %s unavailable, trying fallback", model)
