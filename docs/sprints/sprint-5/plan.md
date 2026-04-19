@@ -84,6 +84,30 @@ Work continued after the sprint was marked complete, focused on hardening and a 
 ### Roadmap
 - Updated roadmap to reflect actual progress through Phase 2 (`24b796c`)
 
+### Mobile / UX Polish (session of 2026-04-18/19)
+- AI Answer now renders full Markdown via `react-markdown`: headers, bullet/numbered lists, blockquotes, code spans, styled inline via the `components` prop (no dependency on `@tailwindcss/typography`). Citation markers `[N]` are rewritten to markdown links `[N](#result-N)` *before* parsing so they flow through the standard pipeline.
+- Search bar converted from `<input>` to auto-growing `<textarea>` — long queries now wrap to multiple lines on mobile instead of running underneath the Search button. Enter still submits; Shift+Enter inserts a newline.
+- Added right padding (`pr-28`/`pr-20`) to reserve space for the absolute-positioned Search button so neither the placeholder nor typed text hides under it on narrow viewports.
+- Placeholder shortened to `'Try "best Ghost 1997"'` so it fits the squeezed header search bar on mobile.
+- Resubmit nonce: clicking Search with the same query now appends `&r=<timestamp>` to force the results effect to refetch; fresh-query URLs stay clean. Fixes a latent "click Search and nothing happens" bug on the results page.
+- AI Answer: `max_tokens` raised 1024 → 4096 so answers no longer cut off mid-sentence.
+
+### Backend Observability — phase-timer primitive
+- New `phishjams/api/timing.py`: `phase(name)` context manager that logs `phase=<name> elapsed_ms=<N>` at INFO.
+- Instrumented the full `/ask` pipeline: `parse_query`, `resolve_nickname`, `resolve_aliases`, `hybrid_search` (with sub-phases `embed_query`, `dense_sql`, `sparse_sql`, `fetch_candidates`, `rerank`), `rehydrate_bodies`, `generate_answer` (with per-attempt `answer_call[<model>]`).
+- Added `logging.basicConfig(level=INFO)` in `api/app.py` so application loggers actually surface (uvicorn's default config was silencing them).
+- First use: profiled a 28-second `/ask` and found Claude Opus 4.7 was 93% of latency (~26s). Motivated the multi-provider work below.
+
+### Multi-Provider Answer + User-Selectable Model
+- Renamed `CLAUDE_MODEL` → `ANSWER_MODEL` (config + `.env.example`). The name is now provider-agnostic — model prefix determines the provider (`gpt-*` → OpenAI, `claude-*` → Anthropic).
+- Refactored `ai/answer.py` around two pure helpers: `_build_request(model, user_msg)` returns `(url, headers, payload)`; `_parse_response(model, data)` returns `(text, input_tokens, output_tokens)`. The retry loop is provider-agnostic.
+- Default model is now `gpt-5.4-mini` (benchmarked at ~5s/call vs Opus's ~26s on the same payload — roughly 4× faster end-to-end).
+- Cross-provider fallback retained: any primary model falls back to `claude-haiku-4-5` if it exhausts retries, giving provider diversity on the critical path.
+- Opus 4.7 specifically: `temperature` is omitted (the API rejects it). `temperature=0.3` applied to all other Claude models. OpenAI path omits temperature entirely.
+- 4xx response bodies from both providers are now logged (previously we only saw HTTP status; a 400 "temperature is deprecated" went undiagnosed for a session).
+- `AskRequest.model: str | None` added; validated against `ALLOWED_MODELS` at the route (returns 400 with the allowlist on mismatch).
+- Frontend: new `ModelSelector` component (localStorage-persisted, four models — `gpt-5.4-mini`, `claude-haiku-4-5`, `claude-sonnet-4`, `claude-opus-4-7`). Mounted at the top of the search results area and below the homepage example chips. Model change applies to the next search (the resubmit-nonce trick makes same-query clicks re-run with the new model cleanly). Allowlist is duplicated client- and server-side with a comment on each noting the sync requirement.
+
 ---
 
 ## Files Changed (sprint stories only)
