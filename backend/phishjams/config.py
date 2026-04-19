@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     cohere_api_key: str = ""
     anthropic_api_key: str = ""
+    gemini_api_key: str = ""
 
     # Model configuration
     # answer_model is provider-agnostic: "gpt-*" → OpenAI, "claude-*" → Anthropic.

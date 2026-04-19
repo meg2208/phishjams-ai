@@ -6,9 +6,10 @@ citations referencing specific shows and performances.
 Multi-provider: dispatches on the model prefix of ``settings.answer_model``.
 - ``gpt-*``    → OpenAI ``/v1/chat/completions``
 - ``claude-*`` → Anthropic ``/v1/messages``
+- ``gemini-*`` → Google Gemini ``/v1beta/models/{model}:generateContent``
 
-Claude Haiku 4.5 remains as a cross-provider fallback so an OpenAI outage
-still yields an answer.
+Claude Haiku 4.5 remains as a cross-provider fallback so an outage in any
+single provider still yields an answer.
 """
 
 import asyncio
@@ -62,11 +63,16 @@ ALLOWED_MODELS: dict[str, str] = {
     "claude-haiku-4-5-20251001": "Claude Haiku 4.5",
     "claude-sonnet-4-20250514": "Claude Sonnet 4",
     "claude-opus-4-7": "Claude Opus 4.7",
+    "gemini-2.5-flash": "Gemini 2.5 Flash",
 }
 
 
 def _is_openai(model: str) -> bool:
     return model.startswith("gpt-")
+
+
+def _is_gemini(model: str) -> bool:
+    return model.startswith("gemini-")
 
 
 def _build_request(model: str, user_message: str) -> tuple[str, dict, dict]:
@@ -85,6 +91,21 @@ def _build_request(model: str, user_message: str) -> tuple[str, dict, dict]:
                     {"role": "system", "content": SYSTEM_PROMPT},
                     {"role": "user", "content": user_message},
                 ],
+            },
+        )
+
+    if _is_gemini(model):
+        # x-goog-api-key header form — keeps the key out of the URL.
+        return (
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+            {
+                "x-goog-api-key": settings.gemini_api_key,
+                "Content-Type": "application/json",
+            },
+            {
+                "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+                "contents": [{"role": "user", "parts": [{"text": user_message}]}],
+                "generationConfig": {"maxOutputTokens": 4096},
             },
         )
 
@@ -115,6 +136,21 @@ def _parse_response(model: str, data: dict) -> tuple[str, int | None, int | None
         text = data["choices"][0]["message"]["content"]
         usage = data.get("usage", {})
         return text, usage.get("prompt_tokens"), usage.get("completion_tokens")
+
+    if _is_gemini(model):
+        # Gemini's safety filter can return a candidate with no content.parts —
+        # raise a clean error so the cross-provider fallback picks it up instead
+        # of crashing on an IndexError.
+        candidates = data.get("candidates") or []
+        if not candidates:
+            raise ValueError(f"Gemini returned no candidates: {data.get('promptFeedback')}")
+        parts = candidates[0].get("content", {}).get("parts") or []
+        if not parts:
+            finish = candidates[0].get("finishReason", "unknown")
+            raise ValueError(f"Gemini returned empty content (finishReason={finish})")
+        text = parts[0].get("text", "")
+        usage = data.get("usageMetadata", {})
+        return text, usage.get("promptTokenCount"), usage.get("candidatesTokenCount")
 
     # Anthropic
     text = data["content"][0]["text"]

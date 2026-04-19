@@ -17,6 +17,7 @@ from phishjams.ai.answer import ALLOWED_MODELS, generate_answer
 from phishjams.ai.query_understanding import parse_query
 from phishjams.api.middleware.rate_limit import limiter
 from phishjams.api.timing import phase
+from phishjams.config import settings
 from phishjams.db.session import get_db
 from phishjams.search.hybrid import hybrid_search, resolve_aliases, resolve_nickname
 
@@ -103,6 +104,15 @@ async def ask(
         raise HTTPException(
             status_code=400,
             detail=f"Unsupported model '{body.model}'. Allowed: {sorted(ALLOWED_MODELS)}",
+        )
+    # Gemini requires GEMINI_API_KEY; hard-fail with a clear message when absent.
+    if body.model and body.model.startswith("gemini-") and not settings.gemini_api_key:
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Gemini not configured on this server — add GEMINI_API_KEY to "
+                "backend/.env and restart."
+            ),
         )
 
     # Basic prompt injection filter — strip common injection patterns

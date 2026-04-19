@@ -7,6 +7,7 @@ export const MODEL_OPTIONS: { id: string; label: string; hint: string }[] = [
   { id: "gpt-5.4-mini", label: "GPT-5.4 mini", hint: "fast" },
   { id: "claude-haiku-4-5-20251001", label: "Claude Haiku 4.5", hint: "fast" },
   { id: "claude-sonnet-4-20250514", label: "Claude Sonnet 4", hint: "balanced" },
+  { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash", hint: "balanced" },
   { id: "claude-opus-4-7", label: "Claude Opus 4.7", hint: "deep · slow" },
 ];
 
