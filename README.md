@@ -65,5 +65,6 @@ docs/             Project documentation (stories, designs, sprints)
 
 - [Roadmap](docs/roadmap.md)
 - [Technical Design](docs/tech-design/phase-1-technical-design.md)
+- [/ask Request Architecture](docs/tech-design/ask-request-architecture.md)
 - [User Stories](docs/user-stories/phase-1-stories.md)
 - [Backlog](docs/backlog/backlog.md)
