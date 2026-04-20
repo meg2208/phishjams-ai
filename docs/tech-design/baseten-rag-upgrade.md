@@ -250,38 +250,85 @@ user query ──▶ Baseten Model APIs (Llama 3.3 70B)
 
 ## Cost analysis
 
-### Ongoing monthly (hobby traffic, aggressive scale-to-zero)
+### How the costs actually work (read this first)
 
-| Component | Provider | Cost |
+There are three separable cost buckets. Conflating them is easy and misleading.
+
+**Bucket 1 — One-time: generating document embeddings.** When we add an embedding variant, we run the embedding model over all 42,291 documents once and store the vectors in pgvector. After that, those vectors sit in Postgres forever at zero marginal cost. This is a **one-shot cost per variant** (~$1-3 per variant on BEI).
+
+**Bucket 2 — One-time: fine-tuning.** Training a fine-tuned reranker / embedding / classifier is a single training run on Baseten (~$15-50 each). The output is a model artifact. Pay once, keep the artifact.
+
+**Bucket 3 — Ongoing: hosting the inference endpoint.** Every `/ask` request embeds the user's query text in real time to do vector search. That requires an **always-reachable** embedding endpoint. Same logic for the reranker (needed on every request) and the answer LLM. This is where the monthly cost comes from.
+
+The confusion point: **document embeddings are one-time, but query embeddings are ongoing.** The current system hides this because OpenAI's per-token API is essentially free at hobby traffic (~$0.04/month). Self-hosted on BEI swaps "per-token fee" for "GPU hosting fee."
+
+### Monthly ongoing — inference endpoint hosting
+
+| Endpoint | Why it has to be always-on | Cost (min-instance ≥ 1) | Cost (aggressive scale-to-zero) |
+|---|---|---|---|
+| Reranker | Every request calls it | $50-100 | $10-25 (cold starts on first query of idle period) |
+| Embedding (off-the-shelf or fine-tuned) | Every request embeds the query | $30-60 | $8-20 (cold starts) |
+| Classifier | Runs offline during backfill only — can be batch-only | $20-40 / $0 batch-only | $0 (spin up for backfill runs only) |
+| HyDE LLM (Model APIs, pay-per-request) | Pay-per-request, no hosting | $1-5 | same (no cold-start issue) |
+
+Note that fine-tuned variants **replace** the off-the-shelf ones in this table — you're not paying for both simultaneously, you're swapping one deployment for another at the same hosting rate.
+
+**Two cost profiles depending on your scale-to-zero aggressiveness:**
+
+| Config | Monthly | Tradeoff |
 |---|---|---|
-| bge-reranker on BEI (off-the-shelf) | Baseten | $50-100 |
-| bge-reranker fine-tuned | Baseten | same (replaces off-the-shelf) |
-| EmbeddingGemma on BEI (off-the-shelf) | Baseten | $30-60 |
-| EmbeddingGemma fine-tuned | Baseten | same (replaces off-the-shelf) |
-| Classifier (DeBERTa) | Baseten | $20-40 (or $0 batch-only) |
-| HyDE LLM (Model APIs, pay-per-request) | Baseten | $1-5 |
-| **Total incremental Baseten spend** | | **~$100-200/mo** |
-| Cohere API (retained as fallback) | Cohere | <$5 |
-| Anthropic / OpenAI / Google (LLMs + Haiku fallback) | Various | ~$10-30 |
-| **Total monthly (after migration complete)** | | **~$120-240/mo** |
+| Min-instance ≥ 1 everywhere (no cold starts) | **~$100-200 incremental** | User-facing latency is consistent; first query of the day is fast |
+| Aggressive scale-to-zero on reranker + embedding | **~$20-50 incremental** | First query after any idle period (10+ min) hits 10-30s cold-start latency |
+
+At true hobby traffic (maybe a dozen queries/day, long idle gaps), **aggressive scale-to-zero is probably the right call**. The cold-start hits mostly your own dogfooding sessions and you can tolerate it. If you ever demo the app publicly, switch to min-instance ≥ 1 for the demo window.
+
+### Plus: existing API spend (retained)
+
+| Provider | Why retained | Cost |
+|---|---|---|
+| Cohere | Cross-provider rerank fallback | <$5 |
+| Anthropic / OpenAI / Google | Answer LLMs + cross-provider LLM fallback | ~$10-30 |
 
 ### One-shot costs
 
-| Item | Cost |
+| Item | Cost | When |
+|---|---|---|
+| Reranker fine-tuning | $20-50 | Phase 2a |
+| Embedding fine-tuning | $15-30 | Phase 2b |
+| Classifier fine-tuning + seed augmentation LLM calls | $10-25 | Phase 1c |
+| Document embedding backfills (per variant × 3-4 variants) | $5-15 total | Each embedding variant ships |
+| **Total one-shot** | **~$50-120** | Over the whole plan |
+
+### Realistic year-1 bill
+
+| Profile | Year-1 total |
 |---|---|
-| Reranker fine-tuning | $20-50 |
-| Embedding fine-tuning | $15-30 |
-| Classifier fine-tuning + seed augmentation LLM calls | $10-25 |
-| Embedding re-backfills (3-4 variants × $1-3 each) | $5-15 |
-| **Total one-shot** | **~$50-120** |
+| Min-instance ≥ 1 throughout | **~$1,400-2,900** ($110-230/mo × 12 + ~$80 one-shot) |
+| Aggressive scale-to-zero | **~$400-900** ($30-70/mo × 12 + ~$80 one-shot) |
+| Minimum-viable path, scale-to-zero | **~$250-550** (just the reranker + classifier; skip embedding swap) |
+
+### When NOT to adopt Baseten embeddings
+
+**Moving off OpenAI embeddings is only worth it if we're going to fine-tune on Phish data.** If fine-tuning is off the table (Phase 2b skipped), stay on OpenAI:
+
+- Current OpenAI query-embedding cost: **~$0.04/month** at hobby traffic
+- Baseten EmbeddingGemma hosting: **~$30-60/mo** (or $8-20 with aggressive scale-to-zero)
+
+You'd be paying 200-1500× more for marginally better generic-English retrieval. The real reason to switch is to own a model we can retrain on Phish triplets. Without that, the cost doesn't pencil.
+
+**Same logic for the reranker:** Cohere's per-request pricing is cheap at hobby traffic. The case for bge-reranker-v2-m3 on BEI is *fine-tuning the reranker*, not cost reduction.
+
+This is why the plan orders off-the-shelf deployment (Phase 1) right before fine-tuning (Phase 2) — off-the-shelf deployment is prerequisite, not a standalone goal.
 
 ### Honest framing for a hobby project
 
-**This is real money for a side project.** Current spend is probably ~$5-15/mo in combined API costs. Post-migration, we're looking at **~20-40× that** for meaningful quality gains. Worth it only if:
-- The learning goal justifies it (and it clearly does — fine-tuning production embedding / reranker models is a genuinely valuable AI-engineering skill)
-- You're willing to spend ~$2-3k/year on infrastructure for this project
+**Current spend: ~$5-15/month.** Full-plan spend with min-instance ≥ 1: ~$110-230/month — 10-40× more. Aggressive scale-to-zero: ~$30-70/month — 3-5× more.
 
-If that's a problem, the **minimum-viable path** below cuts spend by ~3×.
+Worth it only if:
+- The learning goal justifies it — fine-tuning production embedding / reranker models is genuinely valuable AI-engineering skill to build
+- You're willing to budget a real monthly line item for this
+
+If that's a problem, the **minimum-viable path** below cuts spend to **~$20-45/month with aggressive scale-to-zero**.
 
 ## Minimum-viable path
 
@@ -438,4 +485,4 @@ Hobby cadence: **4-6 months** at ~10hrs/week.
 
 The plan is: **build eval and variant infrastructure just thick enough to deploy, then deploy off-the-shelf Baseten models, then fine-tune the reranker and embedding on Phish-domain data.** Fine-tuning is the moat. Everything else is prerequisite.
 
-5 phases, 11-13 weeks fulltime-equivalent, $50-120 one-shot + $100-240/mo ongoing. Minimum-viable path drops to ~6 weeks and $70-130/mo. Quality payoff: a RAG system that's structurally better than any generic-LLM wrapper on Phish-specific queries, with measurable evidence from eval + shadow logs.
+5 phases, 11-13 weeks fulltime-equivalent. Cost shape depends hard on scale-to-zero aggressiveness: **$30-70/mo with aggressive scale-to-zero**, **$110-230/mo with min-instance ≥ 1**, plus ~$50-120 one-shot. Minimum-viable path drops to ~6 weeks and ~$20-45/mo scale-to-zero. Quality payoff: a RAG system that's structurally better than any generic-LLM wrapper on Phish-specific queries, with measurable evidence from eval + shadow logs.
